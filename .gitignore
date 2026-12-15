@@ -1,0 +1,73 @@
+# CMake, build trees and test output
+/build/
+/build-*/
+/cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+DartConfiguration.tcl
+Testing/
+compile_commands.json
+.ninja_deps
+.ninja_log
+build.ninja
+
+# Native and CUDA build products
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.out
+*.cubin
+*.fatbin
+*.ptx
+
+# Local editor, OS and temporary files
+.vs/
+.vscode/
+.idea/
+*.code-workspace
+CMakeUserPresets.json
+*.swp
+*.tmp
+*~
+.DS_Store
+Thumbs.db
+
+# Python and Jupyter
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+.netrc
+.git-credentials
+credentials.json
+secrets.json
+*.pem
+*.key
+
+# Version small test inputs in tests/fixtures/ and experiment settings in benchmarks/configs/.
+/data/datasets/*
+/data/synthetic/*
+!/data/*/.gitkeep
+!/data/*/README.md
+/results/*
+!/results/README.md
+!/results/benchmarks/
+!/results/figures/
+!/results/logs/
+/results/*/*
+!/results/*/.gitkeep
+!/results/*/README.md

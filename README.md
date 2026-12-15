@@ -1,116 +1,143 @@
-# SteganoCUDA — Scientific Literature Index
+# SteganoCUDA
 
-**Destination:** `references/papers/README.md`  
-**Project:** MSc Parallel and Distributed Programming, University of Camerino — Track 3, Image Processing and Manipulation (Parallelized).
+A research project for the MSc in Computer Science at the University of Camerino,
+**Parallel and Distributed Programming · Track 3 — Image Processing and Manipulation**.
 
-## 1. Purpose and scope
+The project will compare equivalent sequential CPU, naive CUDA, optimized CUDA
+and multi-GPU implementations of classical image statistics. Research questions
+include the cost of data transfers, histogram contention, reductions and batch
+scaling. The planned CLI will analyze a single image without a cover image or
+annotations. Statistical indicators alone cannot establish that an image
+contains hidden information. Ground truth belongs only to controlled, reproducible
+experiments. All application processing will be classical, with no AI or ML.
 
-This directory contains references supporting classical statistical image steganalysis, controlled synthetic test fixtures, and the experimental comparison of sequential CPU, CUDA and multi-GPU computation. The primary contribution is parallel algorithm design, GPU memory optimization, histogram contention, reductions and batch scalability.
+**M01 · CPU foundation.** The C++17 CLI validates, inspects and copies
+8-bit grayscale PGM files. It uses an owning image value type and a binary
+codec. Statistical analysis starts in M02. Controlled experiments, GPU
+computation, batch execution and benchmarks are pending.
 
-**No AI/ML:** no learned classifiers, training, neural networks, pretrained models, inference services or AI-dependent preprocessing. Papers that discuss such methods are background references only; use their classical mathematical, computational or experimental contributions. Controlled test-image generation is exclusively for reproducible evaluation, not general-purpose concealed communication. A statistical indicator is not proof of hidden information.
+## Build and test
 
-The index is curated from the preceding project bibliography. Links and bibliographic metadata have not been independently reverified in this revision. A listed filename is a proposed local name, not a claim that the PDF has been downloaded. Obtain the publications lawfully; use university access if needed. If a link is broken, search by title/DOI and record the actual version obtained. Do not treat inaccessible papers as read.
+Use CMake 3.24 or newer with CTest, a C++17 compiler and a compatible build tool
+such as Make, Ninja or Visual Studio. Run from the repository root. The tests
+use a bundled six-pixel fixture and require no external datasets or test framework.
 
-## 2. Directory organization
+### CPU only (default)
 
-```text
-references/
-  papers/
-    README.md
-    01_classical_steganalysis/     # P01–P05
-    02_gpu_steganalysis/           # P06–P10
-    03_parallel_computing/         # P11–P16
-    04_experimental_evaluation/    # P17–P20
-  technical/                     # T01–T07, where downloaded
-  lectures/
-  notebooks/
+```sh
+cmake -S . -B build/cpu -DCMAKE_BUILD_TYPE=Release -DSTEGANO_ENABLE_CUDA=OFF
+cmake --build build/cpu --config Release --parallel
+ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
 ```
 
-Keep the identifiers stable even if filenames change. `Essential` means a primary source for the core implementation or performance analysis, not that every method in that publication must be implemented. `Recommended` supports the core; `Optional` and `Background` do not expand the MVP.
+This path works without a CUDA toolkit or GPU. Expect four passing tests
+covering the toolchain (`build.cpu`), image invariants (`domain.image`),
+the codec (`io.pgm`) and CLI behavior (`cli.pgm`).
 
-## 3. Classical statistical steganalysis
+### Inspect or copy an image
 
-| ID | Publication | Priority | Proposed local filename | Source |
-|---|---|---|---|---|
-| P01 | Westfeld & Pfitzmann, *Attacks on Steganographic Systems* (1999) | Essential | `P01_1999_Attacks_on_Steganographic_Systems.pdf` | [PDF](https://users.ece.cmu.edu/~adrian/487-s06/westfeld-pfitzmann-ihw99.pdf) |
-| P02 | Fridrich, Goljan & Du, *Reliable Detection of LSB Steganography in Color and Grayscale Images* (2001) | Essential | `P02_2001_Reliable_LSB_Detection.pdf` | [PDF](https://ws.binghamton.edu/fridrich/Research/acmwrkshp_version.pdf) |
-| P03 | Fridrich, Goljan & Du, *Detecting LSB Steganography in Color and Gray-Scale Images* (2001) | Essential | `P03_2001_Detecting_LSB_Steganography.pdf` | [DOI](https://doi.org/10.1109/93.959097) |
-| P04 | Dumitrescu, Wu & Wang, *Detection of LSB Steganography via Sample Pair Analysis* (2003) | Recommended | `P04_2003_Sample_Pair_Analysis.pdf` | [PDF](https://www.ece.mcmaster.ca/~sorina/papers/LSBfinalTSP.pdf) |
-| P05 | *A Review of Image Steganalysis Techniques for Digital Forensics* (2018) | Background | `P05_2018_Steganalysis_Review.pdf` | [PDF](https://muhammetbaykara.com/wp-content/uploads/2018/10/ymhgece_stego.pdf) |
+```sh
+./build/cpu/steganocuda --help
+./build/cpu/steganocuda info --input tests/fixtures/tiny.pgm
+./build/cpu/steganocuda copy --input tests/fixtures/tiny.pgm --output build/copy.pgm
+```
 
-P01 provides the background for pairs-of-values and chi-square analysis. The project's current pair diagnostic is not automatically equivalent to the paper's complete test or a p-value. P02/P03 are primary sources to resolve RS group definitions, assumptions, estimators and invalid cases before implementation. P04 is an alternative, not a mandatory algorithm. P05 is for context.
+In PowerShell use `.\build\cpu\steganocuda.exe` with Ninja or
+`.\build\cpu\Release\steganocuda.exe` with a Visual Studio Release build.
+Both commands validate the entire image and print its format, width, height,
+maxval and pixel count. The fixture is 3 × 2 with six samples. `copy` writes
+the same pixels under a standard LF-delimited header. Header comments and
+spacing are discarded. Choose a new output path on every run. The parent
+directory must exist and existing files, including the input, are protected.
+Exit codes are 0 for success, 1 for image or I/O errors and 2 for usage errors.
 
-## 4. GPU steganalysis and related image processing
+The codec accepts one [raw PGM (P5)](https://netpbm.sourceforge.net/doc/pgm.html)
+with positive decimal dimensions and maxval 255. It checks for overflow and
+requires exactly `width × height` raster bytes before allocating the image.
+[Header comments](https://netpbm.sourceforge.net/doc/pbm.html) are allowed
+before the final whitespace delimiter. From then on, whitespace, NUL and
+`#` are data. A CR followed by LF counts as a single delimiter only if
+consuming both leaves exactly the required raster length. Truncated rasters,
+trailing bytes and concatenated images are rejected.
 
-| ID | Publication | Priority | Proposed local filename | Source |
-|---|---|---|---|---|
-| P06 | *Parallelization of Least Significant Bit Algorithm for Image Steganography in GPU using CUDA* (2017) | Recommended | `P06_2017_CUDA_LSB.pdf` | [PDF](https://www.ijecs.in/index.php/ijecs/article/view/2623/2425) |
-| P07 | *Accelerating the DCTR Features Extraction for JPEG Steganalysis Based on CUDA* (2016) | Essential HPC precedent | `P07_2016_CUDA_DCTR.pdf` | [Publisher](https://library.imaging.org/ei/articles/28/8/art00013) |
-| P08 | Holub & Fridrich, *Low Complexity Features for JPEG Steganalysis Using Undecimated DCT* (2015) | Optional | `P08_2015_DCTR_Features.pdf` | [PDF](https://ws.binghamton.edu/fridrich/Research/DCTR.pdf) |
-| P09 | *Finding Incompatible Blocks for Reliable JPEG Steganalysis* (2024) | Optional | `P09_2024_Incompatible_JPEG_Blocks.pdf` | [arXiv](https://arxiv.org/abs/2402.13660) |
-| P10 | *Advancing the JPEG Compatibility Attack: Theory, Performance, Robustness, and Practice* (2023) | Optional | `P10_2023_JPEG_Compatibility.pdf` | [PDF](https://ws.binghamton.edu/fridrich/Research/JCA_IHMMSec23.pdf) |
+### Optional CUDA build
 
-P07 is the closest GPU steganalysis precedent for memory access, feature extraction and aggregation. Read the computational techniques, not any learned detection pipeline. P06 is relevant only to controlled fixture evaluation. JPEG and DCT are optional; the core uses lossless 8-bit PGM images.
+First check the compiler with `nvcc --version` and driver visibility with
+`nvidia-smi -L`. Use a CUDA C++17 toolkit with a compatible host compiler.
+Configuration fails if CUDA is requested and its compiler is unavailable.
 
-## 5. Parallel computing and optimization
+```sh
+cmake -S . -B build/cuda -DCMAKE_BUILD_TYPE=Release -DSTEGANO_ENABLE_CUDA=ON
+cmake --build build/cuda --config Release --parallel
+ctest --test-dir build/cuda -C Release --verbose --no-tests=error
+```
 
-| ID | Publication | Priority | Proposed local filename | Source |
-|---|---|---|---|---|
-| P11 | *Efficient Histogram Algorithms for NVIDIA CUDA Compatible Devices* (2007) | Recommended | `P11_2007_GPU_Histograms.pdf` | [PDF](https://users.cecs.anu.edu.au/~ramtin/papers/2007/ICSPCS_2007.pdf) |
-| P12 | *Compiling Generalized Histograms for GPU* (SC20, 2020) | Essential | `P12_2020_Generalized_GPU_Histograms.pdf` | [PDF](https://hjemmesider.diku.dk/~zgh600/Publications/gen-histo-sc20.pdf) |
-| P13 | *Modeling Utilization to Identify Shared-Memory Atomic Bottlenecks* (2025) | Essential | `P13_2025_Atomic_Bottlenecks.pdf` | [arXiv](https://arxiv.org/abs/2503.17893) |
-| P14 | *Optimized Parallel Reduction for Regular and Irregular Segments on GPU* (2026) | Recommended | `P14_2026_Parallel_Reduction.pdf` | [DOI](https://doi.org/10.1002/cpe.70715) |
-| P15 | *Fast Analysis of Molecular Dynamics Trajectories with Graphics Processing Units* (2011) | Recommended | `P15_2011_Multi_GPU_Histograms.pdf` | [Full text](https://pmc.ncbi.nlm.nih.gov/articles/PMC3085256/) |
-| P16 | *CADISHI: Fast Parallel Calculation of Particle-Pair Distance Histograms on CPUs and GPUs* (2019) | Recommended | `P16_2019_CADISHI.pdf` | [Publisher](https://www.sciencedirect.com/science/article/pii/S0010465518303667) |
+CMake uses its toolchain default unless you supply
+`-DCMAKE_CUDA_ARCHITECTURES=native` on a machine with a supported GPU, or an
+explicit target list supported by your compiler. Use separate build directories
+for different toolchains. The CUDA build adds `build.cuda` to the CPU tests.
+It queries runtime device properties and skips on zero devices or a
+missing/incompatible driver. A pass establishes device discovery only.
 
-P11/P12 motivate histogram designs and aggregation. P13 supports analysis of contention and the dependence on input distributions. P14 supports reduction design. P15/P16 concern other application domains: reuse only relevant parallel-computing patterns, not their domain algorithms or unsupported performance claims.
+### Bash and Google Colab
 
-## 6. Datasets and experimental evaluation
+On Linux the same build and test commands are available through the scripts.
 
-| ID | Publication | Priority | Proposed local filename | Source |
-|---|---|---|---|---|
-| P17 | *Break Our Steganographic System: The Ins and Outs of Organizing BOSS* (2011) | Essential | `P17_2011_BOSS.pdf` | [DOI](https://doi.org/10.1007/978-3-642-24178-9_5) |
-| P18 | *REVEAL: A Large-Scale Comprehensive Image Dataset for Steganalysis* (2025) | Essential for extended evaluation | `P18_2025_REVEAL.pdf` | [PDF](https://pure.uva.nl/ws/files/273178780/1-s2.0-S2666281725001465-main.pdf) |
-| P19 | *Cover-Source Mismatch in Steganalysis: Systematic Review* (2024) | Background | `P19_2024_Cover_Source_Mismatch.pdf` | [DOI](https://doi.org/10.1186/s13635-024-00171-6) |
-| P20 | *State-of-the-Art Image and Video-Based Steganalysis Techniques: A Comprehensive Review, Challenges and Future Recommendations for Digital Forensic Experts* (2026) | Background | `P20_2026_Steganalysis_Review.pdf` | [Publisher](https://www.sciencedirect.com/science/article/pii/S1574013725001285) |
+```bash
+bash scripts/check_environment.sh
+bash scripts/build.sh --cpu --release
+bash scripts/run_tests.sh --cpu
+# On a compatible GPU host
+bash scripts/build.sh --cuda --release --cuda-architectures native
+bash scripts/run_tests.sh --cuda
+```
 
-Use deterministic synthetic images for tests; use compatible BOSSbase and, if available, REVEAL images for external evaluation and throughput experiments. Consult [REVEAL repository](https://github.com/NetherlandsForensicInstitute/REVEAL) and [dataset record](https://doi.org/10.17026/PT/DITX0A). Check actual access, license, format, provenance and any transformations. Dataset downloads are not required for the foundation build. Ground truth is evaluation-only, not an input to blind image analysis. Do not convert existing stego JPEGs and assume their original statistical properties survive conversion.
+Use `--debug` on both scripts for a Debug build. `--build-dir DIR` overrides
+the per-mode paths. The test script selects the requested CTest label.
+`--all` runs the default CPU suite and the CUDA suite if configured.
 
-## 7. NVIDIA technical references
+Edit locally in VS Code with Codex. After an authorized commit and push to
+GitHub, open [SteganoCUDA_Colab.ipynb](notebooks/SteganoCUDA_Colab.ipynb) in
+the browser or the VS Code Colab extension. Select the branch, full commit
+SHA and mode in section 01, then run the cells in order. Download the
+diagnostic archive before the runtime expires. An authorized source snapshot
+also works. See the [Colab workflow](docs/colab_workflow.md) for private
+access, reruns, tests and recovery. Python is limited to orchestration and
+future result analysis.
 
-These are documentation and technical articles, not scientific papers. Prefer the guide matching the installed CUDA version.
+## Architecture and repository map
 
-| ID | Resource | Use |
-|---|---|---|
-| T01 | [CUDA C++ Programming Guide](https://docs.nvidia.com/cuda/cuda-programming-guide/) | Execution model, runtime and synchronization |
-| T02 | [CUDA C++ Best Practices Guide](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/) | Memory access, timing and optimization |
-| T03 | [Optimizing Parallel Reduction in CUDA — Mark Harris](https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf) | Reduction patterns (adapt historical examples to current hardware) |
-| T04 | [Fast Histograms Using Shared Atomics on Maxwell](https://developer.nvidia.com/blog/gpu-pro-tip-fast-histograms-using-shared-atomics-maxwell/) | Global versus shared atomics and partial histograms |
-| T05 | [Voting and Shuffling to Optimize Atomic Operations](https://developer.nvidia.com/blog/voting-and-shuffling-optimize-atomic-operations/) | Optional warp-level optimization |
-| T06 | [Programming Systems with Multiple GPUs](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html) | Device selection, resource ownership and multi-GPU workers |
-| T07 | [Nsight Compute](https://docs.nvidia.com/nsight-compute/) | Profiling and bottleneck analysis |
+The [design proposal](Documents/SteganoCUDA_Implementation_Context.md) separates
+application services, numerical computation, execution policy and host-side
+interpretation. The planned dependency flow is CLI → services → compute backend
+→ raw counts → common statistics. Batch execution composes one backend per
+worker. CPU and domain headers must remain independent of CUDA.
 
-## 8. Implementation traceability
+| Path | Responsibility |
+| --- | --- |
+| [Documents/](Documents/) | Original proposal, project specification, use cases and architecture |
+| [docs/](docs/) | Engineering decisions, source review, numerical traceability and workflows |
+| `include/stegano/` | Public domain, application, compute, statistics, execution and I/O headers |
+| `src/cli/`, `src/application/` | Command handling and use-case orchestration |
+| `src/domain/`, `src/statistics/`, `src/io/` | Value types, interpretation and comparison, codecs and export |
+| `src/compute/cpu/`, `src/compute/cuda/` | Planned serial and threaded implementations, CUDA resources and `kernels/` |
+| `src/execution/` | Device discovery, scheduling and bounded workers |
+| [scripts/](scripts/), [notebooks/](notebooks/) | Build, test and remote orchestration |
+| [tests/](tests/) | Unit tests, integration checks and small deterministic fixtures |
+| [benchmarks/](benchmarks/README.md) | Versioned experiment configurations and procedures |
+| [References/](References/) | Original scientific papers, NVIDIA material, lecturer slides and example notebooks |
+| [data/](data/README.md), [results/](results/README.md), `build/` | Local inputs, generated outputs and out-of-source builds |
 
-| Area / component | Primary references | Expected contribution |
-|---|---|---|
-| `FixtureService` | P02, P06 | Controlled synthetic test evaluation only |
-| `Histogram256`, pair statistic | P01, P11, P12 | Exact intensity counts and documented pair diagnostic |
-| `RsCounts`, `StatisticsInterpreter` | P02, P03 | Primary-source verified RS definitions and interpretation |
-| `CpuSerialBackend` | P01–P03 | Correct reference, consistent raw count semantics |
-| `CpuThreadedBackend` | P12, P16 | Optional thread-local aggregation |
-| `CudaBackend` naive | P12, T01 | Direct global-memory baseline |
-| `CudaBackend` optimized | P07, P12–P14, T02–T04 | Shared-memory aggregation, reduction and performance comparisons |
-| `CudaWorkspace`, `DeviceRegistry` | T01, T02, T06 | RAII, explicit device ownership, timing |
-| `BatchExecutor` | P15, P16, T06 | Independent image jobs, static multi-device scheduling |
-| `BenchmarkRunner`, `ResultComparator` | P07, P13, P14, T07 | Fair timings, exact counts, measured results, profiling |
-| Dataset evaluation | P17–P20 | Representative input selection and limitations |
-| Optional DCT / JPEG analysis | P07–P10 | Future work only; no trained classifier |
+## Research and validation
 
-## 9. Reading order and instructions for Codex
+The [scientific bibliography](References/Papers/README.md) preserves the
+original reading list. The [source inventory](docs/source_inventory.md)
+records the actual local files, versions, access limits and external sources.
+See [algorithm traceability](docs/algorithm_traceability.md) and the
+[RS method notes](docs/rs_method.md) before numerical work.
 
-Start with P01, P02, P03, P12 and T01/T02. Read P07 and P13 when designing GPU experiments, then P14/T03 for reductions, T06 for the multi-GPU milestone, and P17/P18 for dataset evaluation. Do not postpone the CPU foundation because optional references are missing. Do not implement RS if its primary source is unavailable or ambiguous.
-
-Maintain `docs/algorithm_traceability.md`: for each algorithm record ID, actual reference and version, page/section, mathematical definition, assumptions, input/output, boundary conditions, complexity, code path, tests, deviations and validation status. Use statuses `not read`, `reviewed`, `implemented`, `validated`; these are distinct. Maintain `docs/rs_method.md` separately for the exact RS method and hand-checked test vectors. If a source conflicts with the approved scope, report the discrepancy rather than silently expanding the project.
-
-The lecturer's requirements and the approved project architecture take precedence over this index. No reference authorizes invented numerical results, a trained classifier, or an untested performance claim.
+The [experiment plan](docs/experiments.md) requires matching workloads on
+the same host and revision, exact integer checks and documented tolerances.
+Report warmed Release timings separately for kernels, transfers, host compute
+and the full pipeline. Physical scaling requires distinct accessible GPUs.
+No benchmark results are available yet.

@@ -1,0 +1,63 @@
+cmake_minimum_required(VERSION 3.24)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+    message(FATAL_ERROR "Use a separate build directory, e.g. cmake -S . -B build/cpu")
+endif()
+
+project(SteganoCUDA LANGUAGES CXX)
+
+option(STEGANO_ENABLE_CUDA "Enable CUDA support" OFF)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(STEGANO_ENABLE_CUDA)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(NOT CMAKE_CUDA_COMPILER)
+        message(FATAL_ERROR
+            "STEGANO_ENABLE_CUDA=ON requires a working CUDA compiler and compatible host compiler. "
+            "Check nvcc and CUDACXX, or configure a CPU build with -DSTEGANO_ENABLE_CUDA=OFF.")
+    endif()
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    set(CMAKE_CUDA_EXTENSIONS OFF)
+    message(STATUS "CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")
+endif()
+
+add_library(stegano_domain STATIC src/domain/image.cpp)
+target_include_directories(stegano_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+
+add_library(stegano_io STATIC src/io/pgm_codec.cpp)
+target_link_libraries(stegano_io PUBLIC stegano_domain)
+
+add_executable(steganocuda src/cli/main.cpp)
+target_link_libraries(steganocuda PRIVATE stegano_io)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(stegano_build_smoke tests/integration/build_smoke.cpp)
+    add_test(NAME build.cpu COMMAND stegano_build_smoke)
+
+    add_executable(test_image tests/unit/image.cpp)
+    target_link_libraries(test_image PRIVATE stegano_domain)
+    add_test(NAME domain.image COMMAND test_image)
+
+    add_executable(test_pgm_codec tests/unit/pgm_codec.cpp)
+    target_link_libraries(test_pgm_codec PRIVATE stegano_io)
+    add_test(NAME io.pgm COMMAND test_pgm_codec)
+
+    add_test(NAME cli.pgm COMMAND ${CMAKE_COMMAND}
+        "-DCLI=$<TARGET_FILE:steganocuda>"
+        "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tiny.pgm"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/cli.cmake")
+    set_tests_properties(build.cpu domain.image io.pgm cli.pgm PROPERTIES LABELS "cpu")
+
+    if(STEGANO_ENABLE_CUDA)
+        add_executable(stegano_cuda_smoke tests/integration/cuda_smoke.cu)
+        add_test(NAME build.cuda COMMAND stegano_cuda_smoke)
+        set_tests_properties(build.cuda PROPERTIES LABELS "cuda" SKIP_RETURN_CODE 77)
+    endif()
+endif()
