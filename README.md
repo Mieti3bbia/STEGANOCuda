@@ -11,15 +11,24 @@ annotations. Statistical indicators alone cannot establish that an image
 contains hidden information. Ground truth belongs only to controlled, reproducible
 experiments. All application processing is classical, with no AI or ML.
 
+**M03 · Controlled experiments.** The sequential CPU now generates reproducible
+synthetic PGM fixtures and verifies saved samples against the matching cover
+and manifest. [All 12 CPU tests passed locally](docs/algorithm_traceability.md#m03-local-validation)
+in Release, Debug and a sanitizer build. The [independent Colab CPU run](docs/algorithm_traceability.md#m03-colab-validation)
+also passed all 12 tests on 15 December 2026.
+
+**M04 · Design only.** The [execution configuration architecture](docs/execution_configuration.md)
+defines runtime launch settings, validation, workload mapping and reporting.
+The [M04–M09 acceptance criteria](docs/milestones.md) describe the evidence
+required at each stage. The current CUDA build checks device discovery only.
+Image processing still uses the sequential CPU.
+
 **M02 · Sequential CPU analysis.** The C++17 CLI validates, inspects, copies
 and analyzes 8-bit grayscale PGM files. The CPU reference computes a histogram,
 the pair score Q, a chi-square statistic and upper tail, and regular/singular
 (RS) counts with an estimated rate when admissible. All eight CPU tests passed
 locally and in an [independent Colab Release run](docs/algorithm_traceability.md#m02-colab-validation)
 on 15 December 2026. Both fixtures matched their expected results.
-See the [Colab instructions](docs/colab_workflow.md#validate-m02-on-colab)
-to repeat the checks. Controlled experiments, GPU computation, batch
-execution and benchmarks are outside M02.
 
 **M01 independently validated on Google Colab.** Commit
 `080724791a2fc42912910b2c51dca2faf7991597` passed 4/4 CPU tests and
@@ -41,9 +50,47 @@ cmake --build build/cpu --config Release --parallel
 ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
 ```
 
-This path works without a CUDA toolkit or GPU. Expect eight passing tests.
-Four cover the foundation. The others cover histogram counts, pair statistics,
-RS analysis and the end-to-end analysis command.
+This path works without a CUDA toolkit or GPU. Expect twelve passing tests.
+Four cover the foundation, four cover analysis and four cover controlled trials.
+
+### Generate and verify a controlled trial
+
+Use the bundled 3 × 2 cover for a deterministic check. Choose fresh paths for
+the sample, manifest and optional report. Their parent directories must exist.
+
+```sh
+./build/cpu/steganocuda generate --input tests/fixtures/tiny.pgm --output build/trial.pgm --manifest build/trial.json --rate 0.5 --seed 42 --backend cpu
+./build/cpu/steganocuda verify --cover tests/fixtures/tiny.pgm --input build/trial.pgm --manifest build/trial.json
+./build/cpu/steganocuda verify --cover tests/fixtures/tiny.pgm --input build/trial.pgm --manifest build/trial.json --output build/fidelity.json
+```
+
+In PowerShell with Ninja use `.\build\cpu\steganocuda.exe`. The example
+selects three pixels. All three test bits should match after reloading the
+PGM. Expect BER = 0, MSE = 0.5, PSNR ≈ 51.1411 dB, a changed fraction of
+0.5 and a maximum absolute difference of 1.
+
+- `generate` accepts a decimal rate from 0 to 1 bit per pixel with at most
+  nine decimal places and an unsigned 32-bit decimal seed. It generates
+  only synthetic test bits. The count is the floor of rate × pixel count.
+  A positive rate that selects no pixels is rejected. Rate 0 produces a
+  clean control. Use `--format json` to print the saved manifest.
+- `verify` reads the saved files and checks reference identity, recovery and
+  distortion. The default report is text on stdout or JSON with `--output`.
+  Override with `--format text` or `--format json`. A clean control has
+  `ber: null` with `ber_status: not_applicable`. Identical rasters have
+  `psnr_db: null` with `psnr_status: infinite`.
+- `analyze` still takes the image alone. Ground truth stays in the two
+  experiment commands. Fidelity and recovery establish correctness only.
+
+See the [M03 experiment specification](docs/algorithm_traceability.md#m03-controlled-experiments)
+for the exact sequence, manifest format, measurement denominators and limits.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Command completed. A verified fixture matched exactly. |
+| 1 | Image, I/O, capacity or reference error. Invalid references yield a diagnostic without scores. |
+| 2 | Invalid CLI options or unsupported backend. |
+| 3 | Verification completed with `recovery_mismatch` or `fixture_mismatch`. The report contains measured errors. |
 
 ### Analyze one image
 
@@ -95,7 +142,6 @@ maxval and pixel count. The fixture is 3 × 2 with six samples. `copy` writes
 the same pixels under a standard LF-delimited header. Header comments and
 spacing are discarded. Choose a new output path on every run. The parent
 directory must exist and existing files, including the input, are protected.
-Exit codes are 0 for success, 1 for image or I/O errors and 2 for usage errors.
 
 The codec accepts one [raw PGM (P5)](https://netpbm.sourceforge.net/doc/pgm.html)
 with positive decimal dimensions and maxval 255. It checks for overflow and
@@ -155,9 +201,11 @@ future result analysis.
 
 The [design proposal](Documents/SteganoCUDA_Implementation_Context.md) separates
 application services, numerical computation, execution policy and host-side
-interpretation. The M02 path runs from CLI to `AnalysisService`, then through
-`IComputeBackend` to raw counts and `StatisticsInterpreter`. The CLI calls
-`ReportWriter` for export. CPU and domain headers remain independent of CUDA.
+interpretation. The CLI calls `AnalysisService` for a single image and
+`FixtureService` for controlled trials. Both use `IComputeBackend` and
+`StatisticsInterpreter`. `FixtureFiles` handles manifest I/O and paired
+output. `ReportWriter` exports results. CPU and domain headers remain
+independent of CUDA.
 
 | Path | Responsibility |
 | --- | --- |
@@ -167,7 +215,7 @@ interpretation. The M02 path runs from CLI to `AnalysisService`, then through
 | `src/cli/`, `src/application/` | Command handling and use-case orchestration |
 | `src/domain/`, `src/statistics/`, `src/io/` | Value types, interpretation and comparison, codecs and export |
 | `src/compute/cpu/`, `src/compute/cuda/` | Sequential CPU reference and reserved space for future CUDA resources and kernels |
-| `src/execution/` | Device discovery, scheduling and bounded workers |
+| `src/execution/` | Reserved for device discovery, scheduling and bounded workers |
 | [scripts/](scripts/), [notebooks/](notebooks/) | Build, test and remote orchestration |
 | [tests/](tests/) | Unit tests, integration checks and small deterministic fixtures |
 | [benchmarks/](benchmarks/README.md) | Versioned experiment configurations and procedures |

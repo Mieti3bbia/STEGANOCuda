@@ -1,4 +1,5 @@
 #include "stegano/io/report_writer.hpp"
+#include "stegano/io/fixture_files.hpp"
 #include "write_new.hpp"
 
 #include <iomanip>
@@ -11,6 +12,15 @@ namespace stegano::io {
 namespace {
 
 using namespace domain;
+
+const char* label(FidelityStatus status) {
+    switch (status) {
+        case FidelityStatus::ok: return "ok";
+        case FidelityStatus::recovery_mismatch: return "recovery_mismatch";
+        case FidelityStatus::fixture_mismatch: return "fixture_mismatch";
+    }
+    throw std::logic_error("unknown verification status");
+}
 
 const char* label(PairSupport support) {
     switch (support) {
@@ -157,6 +167,50 @@ std::string ReportWriter::render(const domain::AnalysisResult& result,
         json(out, result, source.u8string());
     } else {
         text(out, result, source.u8string());
+    }
+    return out.str();
+}
+
+std::string ReportWriter::render(const domain::FidelityResult& r, ReportFormat format) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    const auto& m = r.manifest;
+    const auto& c = r.counts;
+    const auto id = FixtureFiles::hex_id(m.experiment_id());
+    if (format == ReportFormat::json) {
+        out << std::setprecision(std::numeric_limits<double>::max_digits10)
+            << "{\"schema\":\"steganocuda.fidelity.v1\",\"status\":\"" << label(r.status)
+            << "\",\"experiment_id\":\"" << id << "\",\"backend\":";
+        quote(out, r.backend);
+        out << ",\"observed_id\":\"" << FixtureFiles::hex_id(r.observed_id)
+            << "\",\"pixels\":" << m.width * m.height << ",\"bit_count\":" << m.bit_count
+            << ",\"requested_rate_bpp\":" << m.config.rate_text()
+            << ",\"effective_rate_bpp\":" << r.effective_rate_bpp
+            << ",\"bit_errors\":" << c.bit_errors << ",\"ber_status\":\""
+            << (r.ber ? "ok" : "not_applicable") << "\",\"ber\":";
+        number(out, r.ber);
+        out << ",\"unexpected_pixels\":" << c.unexpected_pixels
+            << ",\"changed_pixels\":" << c.changed_pixels
+            << ",\"changed_fraction\":" << r.changed_fraction
+            << ",\"max_abs_difference\":" << c.max_abs_difference
+            << ",\"squared_error_sum\":" << c.squared_error_sum << ",\"mse\":" << r.mse
+            << ",\"psnr_status\":\"" << (r.psnr_db ? "ok" : "infinite") << "\",\"psnr_db\":";
+        number(out, r.psnr_db);
+        out << "}\n";
+    } else {
+        out << std::setprecision(10) << "Experiment " << id << "  " << r.backend
+            << "  " << label(r.status) << "\nRequested bpp=" << m.config.rate_text()
+            << "  effective bpp=" << r.effective_rate_bpp
+            << "\nBit errors=" << c.bit_errors << '/' << m.bit_count
+            << "  BER=";
+        number(out, r.ber, "not applicable (clean control)");
+        out << "\nUnexpected pixels vs expected fixture=" << c.unexpected_pixels
+            << "\nChanged pixels vs cover=" << c.changed_pixels << '/' << m.width * m.height
+            << "  fraction=" << r.changed_fraction << "  max absolute difference=" << c.max_abs_difference
+            << "\nMSE=" << r.mse << "  PSNR (dB)=";
+        number(out, r.psnr_db, "+infinity");
+        out << "\nFidelity measures distortion only.\n";
     }
     return out.str();
 }

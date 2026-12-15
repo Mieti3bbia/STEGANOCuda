@@ -1,0 +1,323 @@
+# Execution configuration architecture
+
+**Design for M04–M09.** The current application is [M03](algorithm_traceability.md#m03-colab-validation).
+Only `cpu` and `cpu-serial` run computations today. All new flags, types and
+record fields below are proposed contracts. See the [milestone acceptance criteria](milestones.md)
+for when each must work.
+
+This addendum extends [the architecture](../Documents/SteganoCUDA_Implementation_Context.md)
+§§3–6 and [the specification](../Documents/SteganoCUDA_Project_Specification.pdf)
+pp. 6–9. It applies to [UC-01 through UC-05](../Documents/SteganoCUDA_Use_Case_Definition.pdf).
+It refines the implementation sequence while preserving the original numerical
+definitions and documents. Each experiment must be reproducible from its input,
+requested settings, effective settings, version and hardware record.
+
+## What stays fixed
+
+- [Image](../include/stegano/domain/image.hpp) holds an owning, contiguous
+  row-major 8-bit grayscale raster. An external P5 file supplies its own
+  dimensions. Reject resizing options and preserve the original.
+- [AnalysisService](../src/application/analysis_service.cpp) accepts one image
+  and a backend. All 256 bins, adjacent intensity pairs, chi-square support
+  rules and the [RS definition](rs_method.md) retain their M02 semantics.
+  No cover, experiment manifest, learned model or hidden-content verdict
+  enters analysis.
+- [FixtureService](../src/application/fixture_service.cpp) owns the controlled
+  experiment. Keep the [M03 sequence, manifest and fidelity rules](algorithm_traceability.md#m03-controlled-experiments),
+  including exact decimal capacity, no arbitrary payloads, exclusive creation
+  and lossless reload. Launch geometry must never change a fixture ID.
+- [CpuSerialBackend](../src/compute/cpu/cpu_serial_backend.cpp) remains the
+  reference. Backends return completed host values through
+  [IComputeBackend](../include/stegano/compute/compute_backend.hpp).
+  [StatisticsInterpreter](../include/stegano/statistics/statistics_interpreter.hpp)
+  interprets the same raw results on the host. Pair scores, chi-square tails,
+  RS roots and final fidelity ratios have no separate launch options.
+
+## Configuration flow
+
+The [CLI](../src/cli/main.cpp) currently parses command-specific options,
+and [make_backend](../src/compute/backend_factory.cpp) accepts a name.
+There is no general execution configuration, CUDA compute backend or
+benchmark runner. The [CUDA smoke test](../tests/integration/cuda_smoke.cu)
+checks runtime discovery only.
+
+```mermaid
+flowchart LR
+    S[Defaults, file and CLI] --> R[Requested settings]
+    R --> V[Central validator]
+    W[Image extent and work units] --> V
+    D[Device and kernel capabilities] --> V
+    V --> E[Effective plan per device and kernel]
+    E --> B[Selected backend]
+    B --> C[Completed host counts]
+    C --> I[Shared interpretation]
+    R --> L[Execution record]
+    E --> L
+    B --> L
+```
+
+| Proposed owner | Responsibilities |
+| --- | --- |
+| CLI and later file reader | Parse typed requests with explicit presence and source per option. Use the same names, units and validation from notebook and terminal. |
+| Domain | `WorkloadConfig` describes a file or synthetic matrix. `ExecutionConfig` selects backend, device and launch defaults. `KernelConfig` holds geometry, block and grid choices. Reuse one three-axis value type. Keep scientific settings in their existing domain types. |
+| Device discovery and backend factory | Discover the selected runtime device, query each compiled kernel, pass plain capability values to validation and construct one backend per worker. Keep CUDA headers and handles private to CUDA builds. |
+| Central validator | Merge the request, check use-case compatibility, resolve the input extent, then validate each kernel on its device. Return an immutable effective plan per launch or a precise failure. Use the same resolver for single runs and later sweeps. |
+| CUDA backend | Select the device before allocating a device-owned RAII workspace. Dispatch free kernels, check calls and launch errors, synchronize, check completion, copy results and release resources on the owning device. No silent CPU fallback. |
+| Application and reporting | Keep execution records alongside numerical results. Require raw agreement before accepting a score comparison. ReportWriter only serializes. Retain the M01–M03 command behavior and versioned report formats. Version any incompatible schema change. |
+
+Introduce memory policy fields with M05, device lists and scheduling with M06,
+benchmark configuration with M07 and CPU worker policies with M08. Nest related
+values where they are used. A batch composes single-device workers. A single
+launch never spans devices.
+
+### Precedence and conflicts
+
+1. Merge sources from lowest to highest priority. Application defaults come
+   first, then the M07 configuration file, then explicit CLI options. Colab
+   supplies ordinary CLI arguments or a file. It has no separate defaults layer.
+2. Within each source apply global settings, then kernel settings, then
+   device settings, then device-specific kernel settings. Later entries win
+   for the same field. Preserve the overridden request and winning source.
+3. Treat each block specification and each grid specification as a whole,
+   including its mode. Never merge individual axes from competing shapes.
+   Reject duplicate keys, conflicting aliases in the same scope, unknown
+   kernels, unused options and inconsistent final combinations. Option order
+   cannot break ties.
+4. Resolve automatic fields only after input, kernel and device are known.
+   Record the policy version, any automatic limit and the reason. Never
+   round, clamp, replace or reinterpret an explicit dimension. A failure
+   must identify the command, device and kernel where known, offending
+   value, applicable limit or conflict, and a corrective action.
+
+For example, a file with an RS block of `8,8` and a CLI global block of
+`16,8` gives both kernels `16,8`. Adding `--rs-block-dim 8,4` on that CLI
+changes only RS. A global `--threads-per-block 128` and global
+`--block-dim 16,8` on the same CLI are redundant and must fail even though
+the products agree.
+
+## Parameter classification
+
+Each row classifies a distinct input or observation. The same concept can
+have an input spelling and a separate resolved result. Only direct runtime
+inputs are user controls in the executing binary.
+
+| Class | Parameters | Dependencies and scope |
+| --- | --- | --- |
+| Directly runtime-configurable | Backend, source path, M03 rate and seed | Existing CLI. Backend availability depends on build and device. |
+| Directly runtime-configurable | Device ID, geometry, grid mode, requested block and grid dimensions, block count, threads or full warps per block, grid limit, per-kernel overrides | M04. Alternative spellings and exact constraints below. |
+| Directly runtime-configurable | Synthetic width, height, distribution, intensity and seed | M04. Separate from file metadata and M03 experiment settings. |
+| Directly runtime-configurable | Mapping variant, elements per thread, tile width and height, memory, aggregation and reduction strategies, padding, partial histogram layout or count, dynamic shared bytes | M05 where a kernel implements each choice. |
+| Directly runtime-configurable | Host memory policy, transfer mode, allocation or reuse, stream count and requested overlap | M05. Batched transfers require batch support. |
+| Directly runtime-configurable | Requested GPU count or IDs, per-device policy, image count, batch size, static assignment, per-device image quotas, streams per GPU | M06. Counts, quotas and assignments must agree. |
+| Directly runtime-configurable | Candidate sets, algorithm selection where independently supported, warmups, repetitions, experiment count, time and memory limits | M07. An algorithm selector can only select defined computations. |
+| Directly runtime-configurable | CPU thread count, chunk size and unit, static or dynamic scheduling, local aggregation, dynamic GPU load balancing | M08. Worker count and physical core count are separate. |
+| Indirectly configurable | Automatic grid size, work per launched thread, contention, resource pressure, residency and opportunities for overlap | Affected by the work domain, distribution, mapping, block size, strategy and queue depth. No target guarantees a hardware outcome. |
+| Compile-time configurable | CUDA build inclusion, target architectures, compiler flags, compiled specializations and available kernel variants | CMake and toolchain choices. Runtime selects only variants already built. |
+| Derived from configuration | Effective block and grid products, total threads, warps, lane fill, work items, tile area, tails, byte requirements, automatic axes, requested device-list length | Checked calculation from the effective plan, input and queried limits. |
+| Derived from configuration | Maximum resident warps, theoretical active warps and occupancy | Hardware and kernel inputs to a capacity estimate. |
+| Hardware-dependent | Device identities, model, compute capability, SM count, warp size, dimension and residency limits, register and shared-memory limits, total memory, copy-engine capability, CPU model and cores | Discover on the actual host. Record runtime visibility and physical identity separately. |
+| Kernel-dependent | Legal geometries and operations, work unit, static shared bytes, register count per thread, kernel thread limit, required dynamic bytes and permitted maximum | Query the loaded kernel and apply its documented invariants on each target device. |
+| Experimentally measured | Free memory at validation time, allocation and transfer times, kernel and wall times, achieved occupancy, overlap, observed device load and correctness | Record method, units and availability. Free memory is a time-dependent observation. |
+| Experimentally measured | Throughput, speedup, parallel efficiency, medians and dispersion | Summary statistics and ratios computed from recorded observations. Preserve the inputs and timing boundaries. |
+
+Record Git SHA or source digest, dirty state, OS, compiler and flags, toolkit,
+runtime, driver, versions and timestamps as provenance. The number of bins,
+RS mask and group width are scientific constants outside the tuning space.
+
+## M04 launch contract
+
+The following syntax is proposed for the future `cuda-naive` backend.
+Use the same binary for all legal shapes. No control shown here is a
+working CUDA CLI option in M03.
+
+| Proposed option | Meaning and validation |
+| --- | --- |
+| `--backend cuda-naive --device D` | Select one visible runtime ordinal. If omitted for CUDA, use ordinal 0 after discovery and record its identity. The application default remains serial CPU. |
+| `--execution-output NEW_JSON` | Export a separate execution record to a fresh path. Preserve the existing meaning of `--output` for the scientific report or generated image. |
+| `--geometry 1d` or `2d` | Default linear traversal. Spatial traversal uses independent X and Y coordinates. |
+| `--block-dim X[,Y[,Z]]` | Exact thread-block shape. Alternatively use `--threads-per-block T` for `(T,1,1)` or `--warps-per-block P` for `(P × warpSize,1,1)`. |
+| `--grid-dim X[,Y[,Z]]` | Exact block counts along each axis. `--num-blocks G` is shorthand for `(G,1,1)`. Both are independent of the block choice. |
+| `--grid-mode auto` | Derive each active grid axis from its work extent and block axis. An explicit grid or limit conflicts. An explicit block is allowed. |
+| `--grid-mode manual` | Require an exact grid, including a scalar alias. No automatic axis or limit. Preserve legal undersized and oversized grids. |
+| `--grid-mode hybrid` | In 1D use `--grid-limit L` to cap the automatic X count. In 2D use `--grid-dim X,auto` or `auto,Y` to fix one axis and derive the other. |
+| Kernel overrides | Prefix a launch option with `histogram-`, `rs-`, `fixture-` or `fidelity-`, for example `--rs-grid-dim 3,2`. Only kernels belonging to the command may receive overrides. |
+
+Use positive decimal integers. Omitted trailing axes equal one. X is the
+fastest-varying axis. Require Y = Z = 1 for 1D and Z = 1 for 2D in both
+`blockDim` and `gridDim`. Reject nonunit Z because a single grayscale
+matrix has no third independent coordinate. Keep three components in the
+record for future operations. CUDA defines these coordinates in the
+[Programming Guide](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html).
+
+An omitted mode means automatic with no grid fields, manual with a complete
+grid, or hybrid with a limit or a partially automatic tuple. Infer it within
+the winning grid specification. A scalar alias in 2D retains Y = 1.
+Use tuples to choose a different aspect ratio. An explicit block and a
+manual grid can vary separately, even on a tiny image.
+
+**Proposed default policy.** Start an unspecified block at 256 × 1 in 1D
+or 16 × 16 in 2D. Restrict automatic axes to device limits, then halve the
+longer axis, rounding up and choosing Y on ties, until the block satisfies
+the device and kernel resource checks. If even one thread cannot run, fail.
+These are starting choices for reproducibility, with no optimality claim.
+For nonempty work compute each automatic grid axis as the smaller of the
+device axis limit and `ceil(extent / block_axis)`. Apply the hybrid cap
+to X where requested. Compute the ceiling as integer quotient plus a
+nonzero-remainder indicator. Never apply this selection to a manual axis.
+
+### Work domains and coverage
+
+| Kernel | Logical extent U × V | M04 baseline and exclusions |
+| --- | --- | --- |
+| Histogram | W × H pixels | One global 64-bit atomic increment per pixel. All pixels count, including RS tails. |
+| RS | floor(W/4) × H groups | One owner per horizontal group starting at (4g, y). For each of the four observed/inverted and positive/negative cases increment exactly one global 64-bit category. Use signed intermediates including −1 and 256. |
+| Fixture application | W × H pixels | Preserve the exact M03 host sequence and stage its selection and reference bits. Apply each pixel decision independently. A parallel draw order would change reproducibility. |
+| Fidelity | W × H pixels | Compare with the staged trial. Count selected bit errors separately from unexpected pixels, all changes, squared differences and maximum absolute difference. Use exact global integer updates. |
+
+The last two rows specify the CUDA path for the existing M03 operations.
+Keep manifest checks, generator state, file I/O and interpretation on the host.
+Record host preparation and transfers separately when measuring. Do not send
+controlled experiment data to the analyzer. M04 uses global device storage,
+ordinary per-thread temporaries, synchronous transfers, one stream and
+per-execution allocation. It requests zero dynamic shared bytes. Shared
+partials, tuning and overlap belong to M05.
+
+Let `Sx = blockDim.x × gridDim.x`, and similarly for Y. A thread starts at
+`x₀ = blockIdx.x × blockDim.x + threadIdx.x` and analogously for Y.
+
+- **1D** visits `i = x₀ + k × Sx` while `i < U × V`. Decode the row and
+  column by division and remainder using U, including for the RS domain.
+- **2D** visits the Cartesian product of `x₀ + k × Sx < U` and
+  `y₀ + j × Sy < V` for independent nonnegative k and j. Address pixels
+  with the original row stride W. A single diagonal step would omit work.
+- Every in-range coordinate has exactly one starting residue per axis.
+  This gives one owner whether the grid is short, exact or oversized.
+  Out-of-range threads make no updates. Later cooperative kernels must
+  still bring every required participant to each barrier.
+- When W < 4, validate the RS request but skip the empty launch before
+  division or indexing. Record `no_work`, zero groups and zero launched
+  threads and warps. Keep `insufficient_groups` in the analysis result.
+  The histogram still runs. For any width the RS tail is `(W mod 4) × H`.
+
+### Matrix inputs
+
+Propose `analyze --synthetic DISTRIBUTION --width W --height H` as an
+alternative to `analyze --input FILE`. Create one host image first and pass
+the resulting pixels through the same analysis service. Make the same
+synthetic source available to the serial reference. Reserve `generate`
+for M03 controlled trials. Reject mixed sources, unsupported distribution
+options, zero sizes, unrepresentable products and insufficient memory.
+Square and rectangular images follow the same rules.
+
+| Proposed distribution | Version 1 sample rule, zero-based x and y |
+| --- | --- |
+| `constant` | `--intensity` in 0…255, default 0 |
+| `gradient` | Horizontal floor(255 × x / (W − 1)), zero for W = 1 |
+| `checkerboard` | 0 on equal coordinate parities, 255 otherwise |
+| `uniform` | Most significant eight bits of the next word |
+| `binary` | 255 if the high bit is set, 0 otherwise |
+| `skewed` | 255 if the top three bits are all set, 0 otherwise |
+
+The last three distributions require an unsigned 32-bit `--seed`. Consume
+one [mt19937_64](https://eel.is/c%2B%2Bdraft/rand.predef) word per pixel
+in row-major order. This stream is independent of M03 test-bit generation.
+Record the distribution version, parameters, seed and raster fingerprint.
+A fixed workload must be identical across devices, geometries and repetitions.
+From M06 keep image count separate from the maximum in-flight batch size.
+Preserve input order and record a seed per generated image before scheduling.
+Batching and scheduling must not change any sample.
+
+## Controls planned after M04
+
+These are candidate spellings for **direct runtime inputs**. Add each to
+the public CLI and notebook only when its backend implements and validates
+it. File keys should use the same units and vocabulary. The [milestone checks](milestones.md)
+define the evidence required before use.
+
+| First stage | Proposed options | Applicability |
+| --- | --- | --- |
+| M05 | `--elements-per-thread`, `--tile-width`, `--tile-height`, `--traversal` | Independent work per iteration or tile where the kernel supports it. A stride loop may still need multiple iterations. |
+| M05 | `--memory-strategy`, `--aggregation-strategy`, `--reduction-strategy`, `--shared-memory-bytes`, `--padding`, `--partial-histograms` | Kernel-specific choices. Count padding in counter slots and dynamic memory in bytes per block. Reject unused settings. |
+| M05 | `--host-memory`, `--transfer-strategy`, `--buffer-reuse`, `--streams`, `--overlap` | Per-device policy. A stream count is a positive integer. An overlap request alone supplies no timing evidence. |
+| M06 | `--gpu-count`, `--devices`, `--matrix-count`, `--batch-size`, `--schedule`, `--images-per-device` | Physical devices, total generated images, maximum in-flight images and static ownership. Reject disagreement with an explicit input list. |
+| M07 | `--config`, `--algorithm`, `--warmup`, `--repetitions`, `--max-cases`, `--max-seconds`, `--max-bytes` | Versioned cases and budgets. Select only independently supported computations. Bind the CPU reference to the same selection. |
+| M08 | `--cpu-threads`, `--chunk-size`, `--schedule` | CPU workers and static or dynamic assignment. Use pixels for pixel loops, whole groups for RS and whole images for inter-device scheduling. |
+
+## Validation and run records
+
+Validate every participating kernel before the first launch. Revalidate
+after any change of device, binary, workload or policy.
+
+1. Check build support, requested backend, command, input and active kernel
+   names. Reject CUDA options on CPU and unsupported variants on CUDA.
+   Treat unknown strategies as errors. Never advertise planned options in
+   executable help.
+2. Discover runtime devices. Query [device properties](https://docs.nvidia.com/cuda/cuda-runtime-api/structcudaDeviceProp.html)
+   and [kernel attributes](https://docs.nvidia.com/cuda/cuda-runtime-api/structcudaFuncAttributes.html)
+   on the selected device. Validate each block axis against `maxThreadsDim`
+   and each grid axis against `maxGridSize`. Bound the block product by
+   both `maxThreadsPerBlock` limits. Check binary compatibility, required
+   atomic operations and any kernel geometry restrictions.
+3. Validate static and dynamic shared bytes, register pressure and feasible
+   block residency. Use the actual loaded kernel, block product and dynamic
+   size in the [occupancy API](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__OCCUPANCY.html).
+   Reject zero feasible resident blocks. M05 must check required scratch
+   storage, padding and permitted opt-in sizes against both kernel and
+   device limits before accepting a requested dynamic allocation.
+4. Widen operands before arithmetic. Check products, sums and conversions
+   for axes, work extents, strides, offsets, statistics, launch totals,
+   allocations and batch capacity against their destination types, including
+   64-bit counters, host sizes and CUDA launch components. Stop a stride
+   loop before its next addition can wrap. Keep the [M03 squared-error bound](algorithm_traceability.md#uc-02-recovery-and-image-fidelity).
+5. Budget live input, output, counters, staging, partials and concurrent
+   buffers per device and host. Check [current free memory](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html)
+   close to allocation. It can change. Check allocation, copy, launch and
+   completion separately and return a failure without fabricated statistics.
+
+For example, a device allowing 1024 threads and a kernel allowing 512 must
+reject a requested 32 × 32 block with a message naming the kernel, 1024
+requested threads, the limit of 512 and the option to reduce the block.
+An unavailable device is an error for an explicit CLI request. A conditional
+hardware test can skip with a recorded cause. A benchmark retains a row for
+each rejected or unexecuted point.
+
+### Warps and occupancy
+
+For each **nonempty launch**, let B and G be the products of the three
+effective block and grid components, and S the queried hardware warp size.
+[Warp membership](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html)
+is block-local. The warp-size field is read-only.
+
+| Quantity | Definition and evidence |
+| --- | --- |
+| Threads per block, blocks per grid, launched threads | B, G, B × G |
+| Warps per block, launched warps | P = ceil(B/S), G × P. Round inside each block. |
+| Logical lane utilization | B / (P × S). Counts slots occupied by launched threads, including threads that fail a bounds check. |
+| Maximum resident warps per SM | M = floor(maxThreadsPerMultiProcessor / S) |
+| Theoretical active warps per SM | A × P, where A is the maximum active blocks per SM from `cudaOccupancyMaxActiveBlocksPerMultiprocessor` |
+| Theoretical occupancy | (A × P) / M. A capacity estimate for sufficient work. A small grid can leave SMs idle. |
+| Achieved occupancy | Only from a compatible profiler for that kernel and run. Record tool, metric, scope and units. Otherwise store null and a reason. See [Nsight Compute](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html). |
+
+If S = 32, requesting 1, 4, 8 or 16 full warps requests 32, 128, 256 or
+512 threads, subject to resource checks. A manual 33-thread block uses two
+warps with logical lane utilization 33/64. Three such blocks launch 99
+threads and six warps. No device performance has been inferred from this
+example. The count of active lanes during execution requires measurement.
+
+### Evidence per execution
+
+| Record | Required fields when applicable |
+| --- | --- |
+| Identity and workload | Run, job, repetition and kernel IDs, source and binary provenance, scientific method versions, dimensions, element and group counts, distribution, seed, input identity, batch size |
+| Requested configuration | Original flags, source of each setting, scopes, automatic markers, exact manual values, selected policies and resource budgets |
+| Effective configuration | Actual backend and device, normalized block and grid triples per kernel, resolved strategy, calculated launch and warp quantities, dynamic bytes, automatic choices and reasons |
+| Capabilities | Host CPU and core counts, GPU identity and model, compute capability, SMs, warp size, memory, device limits, kernel thread limit, registers per thread, static shared bytes and occupancy inputs |
+| Outcome | Execution status and reason, reference identity, exact count comparison, floating differences and validity states. Separate unavailable hardware, unsupported settings, skipped work, execution failure and numerical mismatch. |
+| Measurements | When collected, initialization, allocation, host preparation, H2D, kernels, D2H, synchronized compute and end-to-end times, throughput, speedup and scaling. Follow the [timing protocol](experiments.md#timing-boundaries). |
+
+Keep an execution record separate from the scientific JSON and the M03
+manifest. Join records by run and input identity. Label observations,
+derived fields and estimates explicitly. Record unavailable values as
+JSON null with a status. Preserve launch counts of zero for empty domains
+and leave occupancy unavailable there. A missing comparison is unverified.
+Only a passed comparison can enter a speedup calculation.

@@ -1,7 +1,8 @@
 # Algorithm traceability
 
 M01 implements the shared FR01 image input and output path. M02 implements
-UC-03 on the sequential CPU. The remaining rows describe planned work.
+UC-03 on the sequential CPU. M03 adds UC-01 and UC-02 on the same backend.
+The remaining rows describe planned work.
 The CPU and CUDA smoke tests cover toolchain
 and device discovery separately. Use the [source inventory](source_inventory.md)
 to identify the reviewed versions of P01–P20 and T01–T07.
@@ -10,14 +11,17 @@ The [use cases](../Documents/SteganoCUDA_Use_Case_Definition.pdf) define the
 operator's goals. The [specification](../Documents/SteganoCUDA_Project_Specification.pdf)
 and [implementation context](../Documents/SteganoCUDA_Implementation_Context.md)
 supply the proposed numerical and architectural contracts.
+The [execution configuration addendum](execution_configuration.md) defines how
+those contracts apply to different launch shapes. The [acceptance criteria](milestones.md)
+identify the checks required before claiming backend equivalence.
 
 ## Use cases and acceptance evidence
 
 | UC and requirement | Operation and evidence | Implementation paths | Tests and expected evidence |
 | --- | --- | --- | --- |
 | All, FR01 (M01) | Single grayscale PGM P5 image. Specification §2.2, [Netpbm](https://netpbm.sourceforge.net/doc/pgm.html) | `src/domain/image.cpp`, `src/io/pgm_codec.cpp`, `src/cli/main.cpp` | `tests/unit/image.cpp`, `tests/unit/pgm_codec.cpp`, `tests/integration/cli.cmake` for size, exact samples, invalid files, exit codes and preservation of originals |
-| UC-01, FR02 | Controlled synthetic fixture and manifest. Specification §2.2 and use cases p. 2. P06 is background | `src/application/fixture_service.cpp`, `src/compute/cpu/`, `src/io/` | `tests/integration/fixture_generation.cpp` for deterministic seeds, capacity errors, no partial outputs and preservation of the original |
-| UC-02, FR02 | Recovery and fidelity against matching references. Specification §2.3 | `src/application/fixture_service.cpp`, `src/statistics/statistics_interpreter.cpp` | `tests/unit/fidelity.cpp` for lossless recovery, mismatched references, identical images, changed fraction, maximum difference and invalid statuses |
+| UC-01, FR02 (M03) | Controlled test generation, specification §2.2, use cases p. 2 | `src/application/fixture_service.cpp`, `src/compute/cpu/fixture.cpp`, `src/io/fixture_files.cpp` | `experiment.fixture`, `io.fixture`, `cli.fixture` |
+| UC-02, FR02 (M03) | Recovery and fidelity, specification §2.3, use cases p. 2 | `src/compute/cpu/fixture.cpp`, `src/statistics/fidelity.cpp`, `src/io/report_writer.cpp` | `experiment.fidelity`, `io.fixture`, `cli.fixture` |
 | UC-03, FR03 (M02) | Histogram, Q and grayscale chi-square. Context §5, specification §3.1, P01 §4.1 pp. 8–11 | `src/compute/cpu/cpu_serial_backend.cpp`, `src/statistics/statistics_interpreter.cpp` | `tests/unit/histogram.cpp` and `tests/unit/pair_score.cpp` cover hand counts, exact sums, sparse pairs, pooling, wide arithmetic and reference tails |
 | UC-03, FR04 (M02) | RS counts and estimator. P02 §§2–3.1, P03 pp. 23–25, [RS specification](rs_method.md) | Same backend and interpreter, `src/application/analysis_service.cpp` | `tests/unit/rs.cpp` covers hand-checked groups, signed endpoints, incomplete groups, degenerate cases and validity reasons |
 | UC-01–03 and UC-05, FR05–06 | Equivalent serial, naive CUDA and optimized CUDA computations. Specification §5, P07, P11–P14, T01–T04 | `include/stegano/compute/`, `src/compute/cpu/`, `src/compute/cuda/kernels/` | `tests/integration/backend_agreement.cpp` for exact raw outputs, floating tolerances, block tails and unsupported configurations |
@@ -170,6 +174,175 @@ the expected statuses for the tiny image. The run generated the diagnostic
 archive `20261215T195857Z_8947c8c5d948_cqpu8mqk.zip` in Colab.
 CUDA and multi-GPU computation were outside this CPU-only run.
 
+## M03 controlled experiments
+
+### Sources and scope
+
+The [use cases](../Documents/SteganoCUDA_Use_Case_Definition.pdf) on page 2
+specify UC-01 and UC-02. The [project specification](../Documents/SteganoCUDA_Project_Specification.pdf)
+page 3 §§2.2–2.3 defines the single-bit grayscale baseline, its capacity and
+the fidelity formulas. Page 8 lists FR02. The [implementation context](../Documents/SteganoCUDA_Implementation_Context.md)
+§5 requires a reproducible procedure and reference checks. The local P06
+paper (Sabareesh K and Divya M, 2017, PDF page 2) gives parallel processing
+background. The sampling rule, format and rejection policy below are project
+choices. The only test source is the built-in synthetic sequence.
+
+### UC-01 generation
+
+1. Read a valid single-image 8-bit P5 cover. Let N = width × height.
+   [FixtureConfig](../src/domain/fixture.cpp) parses a decimal rate r in
+   [0,1] with up to nine fractional digits into integer units u = r × 10⁹.
+   Use an unsigned decimal seed from 0 to 4294967295. Signs, exponents and
+   leading zeroes on integer tokens are rejected. The generator selects
+   K = floor(N × r) distinct samples. Compute K as
+   `(N div 10⁹) × u + ((N mod 10⁹) × u div 10⁹)` to avoid overflow and
+   floating-point rounding. Report K/N separately. Reject a positive rate
+   giving K = 0. An explicit zero requests an unchanged control.
+2. The [serial implementation](../src/compute/cpu/fixture.cpp) defines
+   `mt19937_64-subset-v1`. Seed one C++ [mt19937_64 engine](https://eel.is/c%2B%2Bdraft/rand.predef)
+   per trial using [integer initialization](https://eel.is/c%2B%2Bdraft/rand.eng.mers).
+   Traverse pixels once in row-major order. With n pixels left including
+   the current one and k remaining selections, skip if k = 0 and select if
+   k = n. Neither case consumes a selection draw. Otherwise draw 64-bit
+   words until a word w is at least 2⁶⁴ mod n. Select when w mod n < k.
+   The accepted interval contains a multiple of n words. This implements
+   sampling without replacement at conditional probability k/n under the
+   uniform-word model.
+3. For each selection take the most significant bit b of the next word,
+   replace only the sample's low bit with b and decrement k. Leave all
+   other samples unchanged. This sequence is public and deterministic.
+   There is no message input, secret key, extraction output or rate tuning.
+4. [FixtureService](../src/application/fixture_service.cpp) returns an
+   owned image and manifest. [FixtureFiles](../src/io/fixture_files.cpp)
+   exclusively creates the PGM, reloads it and requires the same shape and
+   all the same pixel bytes before exclusively creating the manifest.
+   Handled failures during reload or manifest creation roll back the new
+   PGM. These are separate filesystem operations. A process crash or power
+   loss can leave an incomplete pair. Existing paths are protected and
+   verification requires a complete pair.
+
+### Manifest and reference matching
+
+`steganocuda.fixture.v1` is a flat JSON object, at most 4096 bytes. It has
+ten mandatory unique fields. Only the versioned schema and method strings,
+unescaped ASCII field names, lowercase 16-digit hex identifiers and plain
+decimal numbers are accepted. Key order and JSON whitespace may vary.
+Malformed, missing, duplicate, unknown or inconsistent fields fail verification.
+
+| Field | Meaning |
+| --- | --- |
+| `schema`, `method` | Exact format and sequence versions above |
+| `width`, `height` | Positive dimensions checked independently of total area |
+| `rate_bpp`, `seed`, `bit_count` | Requested rate, seed and recomputed K |
+| `cover_id`, `fixture_id` | Fingerprints of the decoded original and expected rasters in row-major order |
+| `experiment_id` | Fingerprint of width, height, u, seed, K, cover ID and fixture ID, in that order, each encoded as eight little-endian bytes |
+
+The identifiers use [FNV-1a 64, RFC 9923 §§2 and 5](https://www.rfc-editor.org/rfc/rfc9923.html),
+rendered as hexadecimal integers. They detect accidental mixups and can
+collide. They provide no authentication. No filename or timestamp enters
+the manifest. Repeated trials with the same decoded image, rate and seed
+should produce identical PGM and JSON files across host systems.
+
+### UC-02 recovery and image fidelity
+
+Verification validates the manifest, both images' dimensions and the
+original raster ID. It replays the synthetic trial and compares all N
+observed samples with their expected values. For each of the K selected
+pixels, it compares observed parity with the expected test bit. It keeps
+this bit-error count B separate from the count of unexpected pixels U,
+including changes outside the selected set or to higher bits.
+
+The [host interpreter](../src/statistics/fidelity.cpp) computes the following
+metrics from the [raw counters](../include/stegano/domain/fixture.hpp).
+Let Δ be the absolute difference between the observed and original pixel.
+
+| Metric | Definition and boundary cases |
+| --- | --- |
+| BER | B/K. When K = 0, JSON null and `ber_status=not_applicable`. |
+| Changed fraction | Count of Δ > 0 divided by N, independent of K |
+| Maximum absolute difference | Maximum Δ across all N pixels, at most 1 for an exact trial |
+| MSE | Sum of Δ² divided by N |
+| PSNR | 10 log₁₀(255²/MSE) dB. At zero MSE, positive infinity is encoded as null and `psnr_status=infinite`. |
+
+Compute Δ in signed arithmetic before squaring. For 64-bit sums require
+N ≤ floor((2⁶⁴−1)/65025). The bound covers arbitrary observed P5 images.
+`steganocuda.fidelity.v1` links to the manifest by experiment ID and
+records the actual raster ID. A wrong reference or inconsistent replay
+gives exit 1 and no scores. For a valid reference, B > 0 gives
+`recovery_mismatch`. If B = 0 and U > 0, the result is `fixture_mismatch`.
+Both return exit 3 with measured values. Exact replay gives `ok` and exit 0.
+Even zero BER and perfect visual fidelity cannot establish secrecy.
+
+### Complexity and test evidence
+
+Generation and replay require expected O(N) time and constant sequence
+state. Storage for decoded images is O(N). Generation holds the original,
+the generated image and a temporary reloaded copy during save verification.
+For future backend comparisons preserve the exact trial sequence. One option
+is to precompute the selection flags and reference bits once, process pixels
+independently, then reduce counts, sums and maxima. Account for staging
+and transfers separately. M03 implements only the sequential path.
+
+- `experiment.fixture` checks [boundary rates, seeds and golden samples](../tests/unit/fixture.cpp).
+  For `tiny.pgm` with rate 0.5 and seed 42, positions 0, 1 and 4 receive
+  test bits 1, 0 and 0. The expected raster is [11, 34, 0, 32, 254, 13].
+  The expected experiment ID is `2637aeaf7265bf9e`.
+- `experiment.fidelity` checks [measured errors and status handling](../tests/unit/fidelity.cpp).
+  The example has B = U = 0, three changes, MSE = 3/6 and PSNR ≈ 51.1411035653 dB.
+  Restoring pixel 0 to 10 gives B = 1, BER = 1/3 and MSE = 2/6.
+  A 70,000-pixel extreme comparison has squared error sum 4,551,750,000.
+- `io.fixture` checks [save/reload, rollback and manifest validation](../tests/integration/fixture_generation.cpp).
+  `cli.fixture` checks [CLI isolation, exit codes, JSON and overwrite protection](../tests/integration/fixture_cli.cmake).
+  Require exact bytes, integer quantities and statuses. Use absolute or
+  relative tolerance 1e−12 for floating-point reference values.
+
+### M03 local validation
+
+The working tree based on M02 commit `96938bd15ab0df66f9f549b972805031cddcaad7`
+passed all 12 CPU tests on Windows with Clang 23.1.7, CMake 3.31.6 and Ninja.
+The [source snapshot for Colab](colab_workflow.md#validate-m03-on-colab)
+has SHA-256 `dcf64a54afc883d020c74fcf046ecf49f2e1d27eeedcee09e8545d91b85809ea`.
+The independent CPU run is recorded [below](#m03-colab-validation).
+
+The local Release run used these commands with the LLVM-MinGW toolchain
+on the search path and the Ninja generator selected.
+
+```sh
+cmake -S . -B build/cpu -DCMAKE_BUILD_TYPE=Release -DSTEGANO_ENABLE_CUDA=OFF -DBUILD_TESTING=ON -DCMAKE_EXE_LINKER_FLAGS=-static
+cmake --build build/cpu --config Release --parallel 5
+ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error --output-junit report.xml
+```
+
+| Additional check | Configuration and outcome |
+| --- | --- |
+| Debug, `build/m03-debug` | Static linking and `-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror`. All 12 tests passed. |
+| Debug, `build/m03-sanitize` | Default linking and `-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer`. All 12 tests passed. |
+| Release, `build/m03-no-tests` | Default linking, strict warnings as above and `BUILD_TESTING=OFF`. Build and CLI `--help` succeeded. |
+| Independent arithmetic check | A separate Python calculation reproduced the sampled pixels on 36 deterministic synthetic covers. Verification matched counts, statuses, BER, MSE and PSNR for each original trial and a variant with seven altered pixels, 72 comparisons in total. |
+
+These are correctness checks. No CUDA processing or performance measurements
+were part of M03.
+
+### M03 Colab validation
+
+On 15 December 2026 the owner independently ran the M03 source snapshot
+identified above on Google Colab. The 21:15:10 UTC run used Ubuntu 24.04.5
+LTS, two logical Intel Xeon CPUs at 2.20 GHz, GCC 13.3.0 and CMake/CTest
+3.31.10. The metadata identifies a CPU Release build from a working-tree
+snapshot. The Git base alone cannot identify the tested sources.
+
+The archive `20261215T211510Z_dcf64a54afc8_6bo258ht.zip` contained all
+16 expected files. Its diagnostic ZIP SHA-256 is
+`9f66bf3f110104c5efd4720e9f4637b095beae9dd0f6ed326458dab4a39756f2`.
+The build path, CTest log and JUnit report agreed. All 12 tests ran and
+passed. The two analysis reports matched the M02 reference cases.
+The repeated trial manifests were byte-identical. The archived trial
+matched the expected raster and ID, with zero bit errors, three changed
+pixels, maximum change 1, MSE 0.5 and PSNR ≈ 51.1411035653 dB.
+The clean control reported zero changes, inapplicable BER and infinite
+PSNR. This run establishes the serial reference for M04. It provides
+no GPU equivalence or performance evidence.
+
 ## Boundaries for future implementation
 
 - `ApplicationController` validates requests and delegates to `FixtureService`,
@@ -200,5 +373,6 @@ CUDA and multi-GPU computation were outside this CPU-only run.
 | Validation | Hand-checked inputs and expected values, test IDs, tolerances, hardware and observed results |
 
 Track source review, implementation and validation independently.
-FR09–FR12 cover optional or subsequent work, including CPU threading,
-additional formats, dynamic scheduling and DCT.
+M08 covers CPU threading and dynamic scheduling under FR09 and FR11.
+Additional formats, local maps, DCT and intra-image multi-GPU decomposition
+remain separate extensions under FR10 and FR12.

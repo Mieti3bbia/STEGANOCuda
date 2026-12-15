@@ -5,6 +5,12 @@ speedup measurements. Build checks and lecture timings are excluded from
 the research data. The [project specification](../Documents/SteganoCUDA_Project_Specification.pdf)
 defines the research questions and proposed experiments on pp. 2 and 9.
 
+The [M03 controlled trials](algorithm_traceability.md#m03-controlled-experiments)
+check reproducibility, recovery and image distortion. They provide no timing
+data or estimate of detection accuracy. Record the manifest, original image,
+requested rate and effective rate K/N together. The fraction of pixels
+that changed is a separate measurement.
+
 ## Questions and comparisons
 
 | Question | Planned comparison | Controls |
@@ -22,10 +28,28 @@ kernels where legal. Consider 8×8, 16×16 and 32×8 only for spatial work.
 Record memory limits and unavailable cases. These are candidate settings,
 not results. External datasets require documented permission and conversions.
 
-CPU threading is an additional comparator. Dynamic assignment, spatial
-decomposition, stream overlap, JPEG and DCT require separate approval.
-Keep whole images independent for the initial multi-GPU study. Use bounded
-in-flight data, one worker per distinct selected GPU and stable output order.
+The [execution configuration architecture](execution_configuration.md)
+defines legal shapes and workload ownership. M04 compares linear and spatial
+indexing on one GPU. M05 introduces eligible transfer and overlap strategies.
+M06 assigns whole images to distinct GPUs with bounded in-flight data, one
+worker per device and stable output order. M08 adds CPU threading and dynamic
+assignment. Splitting one image across GPUs, JPEG and DCT remain extensions.
+
+## Planned sweep design
+
+Follow the [M07 acceptance criteria](milestones.md#m07-benchmarking).
+Change one quantity at a time for controlled comparisons. For a fixed
+input and kernel, first hold block shape constant and vary grid size.
+Then fix the grid and vary threads per block. Finally compare 16 × 16
+with 32 × 8 at equal block count to isolate the effect of shape. Record
+the number of useful work items and launched threads separately for each
+kernel. In an automatic grid, changing the block can also change the grid.
+
+Keep requested and effective configurations in the export. For example,
+on a device with 32-thread warps, requests for four full warps and for
+128 linear threads resolve to the same block. Preserve both request IDs
+and execute one equivalent point per repetition. A 16 × 8 block has the
+same number of threads but a different shape and remains a separate point.
 
 ## Run procedure
 
@@ -53,6 +77,7 @@ in-flight data, one worker per distinct selected GPU and stable output order.
 
 | Measurement | Clock and included work |
 | --- | --- |
+| Setup and allocation | Report context initialization, host preparation, device allocation and workspace growth separately. Identify which costs recur in each timed path. |
 | Device kernels | CUDA events on the relevant device and stream, with completion checked |
 | Transfers | Separate host-to-device and device-to-host event intervals where measurable |
 | Compute path | Host monotonic clock from resident inputs to completed host results, including applicable copies, synchronization, aggregation and common interpretation |

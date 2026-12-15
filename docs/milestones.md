@@ -1,0 +1,203 @@
+# Milestone acceptance criteria
+
+**M03 is the current baseline.** M04–M09 are planned. This document refines
+[the original sequence](../Documents/SteganoCUDA_Implementation_Context.md)
+§11 using the [execution configuration architecture](execution_configuration.md)
+and the [specification](../Documents/SteganoCUDA_Project_Specification.pdf)
+pp. 6–9. A design, a successful build, a device discovery check and a
+validated implementation are separate kinds of evidence.
+
+| Stage | Scope | Required evidence |
+| --- | --- | --- |
+| M00 | Repository and reproducible workflow | Separate source, build and results, CPU path independent of CUDA |
+| M01 · FR01 | Image and PGM I/O | [Independent CPU and CUDA discovery checks](algorithm_traceability.md#m01-validation) |
+| M02 · FR03–04 | Sequential analysis | [Eight CPU tests and hand-calculated reference values](algorithm_traceability.md#m02-colab-validation) |
+| M03 · FR02 | Controlled experiments and fidelity | [Twelve CPU tests and verified Colab export](algorithm_traceability.md#m03-colab-validation) |
+| [M04](#m04-naive-cuda) · FR05 | One physical GPU | Runtime geometry, full coverage and agreement with serial CPU |
+| [M05](#m05-optimized-cuda) · FR06 | Optimized kernels and transfers | Correctness and resource evidence against both baselines |
+| [M06](#m06-multi-gpu-execution) · FR07 | Static distribution of independent images | Complete, unique, ordered jobs and physical device evidence |
+| [M07](#m07-benchmarking) · FR08 | Controlled parameter sweeps | Reproducible, bounded comparisons with raw observations and export |
+| [M08](#m08-cpu-threading-and-scheduling) · FR09 and FR11 | Threaded CPU and dynamic scheduling | Equivalent results, measured worker loads and stable ordering |
+| [M09](#m09-final-integration) | CLI, notebook and documentation | Full regression matrix, replayable artifacts and explicit gaps |
+
+Retain the existing scientific methods and all M00–M03 regression checks.
+The serial CPU remains available without a toolkit. No AI or ML, arbitrary
+payloads, unrelated matrix algorithms or simulated hardware results enter
+these milestones. FR10 and FR12 remain separate extensions.
+
+## M04 naive CUDA
+
+The goal is to vary launch policy on one real GPU using the same executable
+and obtain the same numerical results as the sequential reference. Keep
+global atomics, single-stream execution and a simple transfer path. Defer
+shared partials, shuffle reductions, tuning, automated sweeps and scheduling
+to their own milestones.
+
+### Required checks
+
+| ID | Pass condition |
+| --- | --- |
+| 04.1 · Build and discovery | CPU-only build passes all 12 existing tests and new host configuration checks. CUDA-enabled build retains the CPU suite and `build.cuda`. Query actual device, toolkit, driver and compiled kernel limits. Reject unavailable devices and CUDA requests in a CPU-only build. |
+| 04.2 · Runtime controls | On one binary vary only block count, then only threads per block. Verify requested and effective values per kernel. Exercise full-warp shorthand, 1D and 2D tuples, auto, manual, hybrid and a scoped override. Use the same resolver for CLI and Colab. |
+| 04.3 · Inputs | Run both bundled PGM files, an M03 generated trial and control, plus all six [synthetic distributions](execution_configuration.md#matrix-inputs). Compare identical host rasters for equal seeds. Verify square, rectangular, single-row, single-column and odd extents. Reject mixed file and synthetic options. |
+| 04.4 · Coverage | For histogram, RS, fixture and fidelity test fewer, equal and more launched threads than work items. Check exact ownership with a host enumeration of small shapes and device results on the same cases. Exercise rows ending in 0, 1, 2 and 3 unused RS pixels. |
+| 04.5 · Safety | Reject malformed values, conflicting aliases, illegal axes, unsupported strategies, arithmetic overflow and device or kernel resource violations. Exercise boundary values with supplied test limits and with discovered hardware limits. Never launch an invalid grid. |
+| 04.6 · Correctness | Require the numerical checks below per exercised configuration. Preserve invalid and inconclusive statuses. Confirm failures cannot emit a successful result or leave partially accepted outputs. |
+| 04.7 · Reporting | Export requested and effective configurations, input identity, per-kernel dimensions, thread and warp counts, lane utilization, kernel attributes and occupancy estimates with their sources. Keep unavailable metrics null with reasons. |
+| 04.8 · Independent validation | Preserve one complete Colab run on a real GPU, with CPU and CUDA builds from the same source, references, configurations and results. A skip or discovery-only run leaves GPU equivalence unverified. |
+
+### Worked acceptance vectors
+
+The following values are expected by calculation. No CUDA execution is
+claimed. Use legal device limits or mark the specific case unsupported.
+
+| Workload and geometry | Expected result |
+| --- | --- |
+| 37 × 11, 2D block 8 × 4, automatic grid with sufficient limits | Histogram domain 37 × 11 gives grid 5 × 3, 480 threads and 407 samples. RS domain 9 × 11 gives grid 2 × 3, 192 threads, 99 groups and 11 ignored pixels. |
+| Same image and block, manual grid 1 × 1 | Each kernel launches 32 threads. Multiple passes along both axes still cover exactly 407 pixels or 99 groups. |
+| Same image and block, hybrid grid 2 × auto | Both kernels use grid 2 × 3. Histogram requires additional X passes. RS bounds checks discard extra coordinates. |
+| Same image, 1D block 33, grid 3, hardware warp size 32 | Each kernel launches 99 threads in six warps. Logical lane utilization is 33/64. RS has one thread per group. Histogram work exceeds thread count. |
+| Same image, 1D block 32, hybrid limit 2 | Both grids have two blocks if supported. Compare with manual grids of one and four blocks using the same block size. |
+| `analysis.pgm`, 5 × 6, 2D block 16 × 16, grid 2 × 2 | Each kernel launches 1024 threads. Require the [hand-calculated histogram and statistics](algorithm_traceability.md#acceptance-evidence). |
+| `tiny.pgm`, 3 × 2, 1D block 3, grid 2 | Exactly six histogram samples. Zero RS launches, all six pixels excluded from RS and the original inconclusive statuses preserved. |
+| `tiny.pgm` trial, rate 0.5 and seed 42 | Exact raster [11, 34, 0, 32, 254, 13], experiment ID `2637aeaf7265bf9e`, BER 0, MSE 0.5 and PSNR ≈ 51.1411035653 dB. Repeat on the zero-rate control and altered inputs. |
+
+Also try 128, 256 and 512 threads, and blocks of 8 × 8, 16 × 16 and
+32 × 8 where legal. Vary X and Y independently. Hold total threads constant
+in one comparison while changing the shape. A non-warp multiple must run
+where legal. Include a concentrated image and a dispersed seeded image.
+
+### Comparison and failure rules
+
+- Compare all 256 bins and the total W × H exactly. For each of the four RS
+  cases compare every regular, singular and unchanged tally, their sum
+  floor(W/4) × H, and the number of excluded pixels. Include 0 and 255
+  endpoint transformations. Never form groups across rows.
+- Compare generated bytes, manifest identity and every raw fidelity counter
+  exactly. Verify the M03 clean control, selected-bit errors, other pixel
+  changes, wrong references, preservation of originals and overflow bounds.
+- Compare statuses and null presence exactly. For finite CPU reference r and
+  candidate v require `abs(v − r) ≤ max(1e−12, 1e−12 × abs(r))`.
+  Preserve the [RS absolute tolerance](rs_method.md) of 1e−12 for rates.
+  Compare full-precision values before display rounding. Reject unexpected
+  non-finite values. Retain the first differing field and both values.
+- Reject zero or negative counts, omitted manual grids, a manual grid
+  combined with automatic mode, duplicate aliases, nonunit Z, Y > 1 in
+  1D, unknown kernel scopes and options for inactive kernels. Check the
+  last legal value and one above each applicable limit in the resolver.
+  Test oversized products and memory requirements without allocating them.
+- Detect allocation, launch and synchronization failures. Check for memory
+  errors and races with suitable tools where available and record any
+  missing checks. A correctness failure excludes that comparison from
+  performance summaries.
+
+### Proposed M04 CLI examples
+
+These are future acceptance scenarios. The commands require M04 and will
+be rejected by the current M03 executable. The existing [build and test scripts](colab_workflow.md#project-notebook-and-optional-cuda-discovery)
+remain the starting point. Use a single CUDA-enabled Release binary here.
+
+```bash
+cli=./build/cuda/steganocuda
+"$cli" analyze --input tests/fixtures/analysis.pgm --backend cpu --format json
+"$cli" analyze --input tests/fixtures/analysis.pgm --backend cuda-naive \
+  --grid-mode manual --num-blocks 128 --threads-per-block 256 --format json
+"$cli" analyze --synthetic uniform --width 37 --height 11 --seed 42 \
+  --backend cuda-naive --geometry 2d --block-dim 8,4 --grid-mode auto \
+  --execution-output build/auto-37x11.json
+"$cli" analyze --synthetic uniform --width 37 --height 11 --seed 42 \
+  --backend cuda-naive --geometry 2d --block-dim 8,4 \
+  --grid-mode hybrid --grid-dim 2,auto --rs-grid-mode manual --rs-grid-dim 1,1
+"$cli" analyze --input tests/fixtures/analysis.pgm --backend cuda-naive \
+  --warps-per-block 4 --grid-mode hybrid --grid-limit 2
+```
+
+The M04 handoff must provide the final implemented syntax, settings still
+planned, device and kernel restrictions, numerical tests, exact Colab
+commands, changed documents and unresolved limitations. **Start M05 only
+after independent M04 validation on Colab and user authorization.**
+
+## M05 optimized CUDA
+
+- Keep `cuda-naive` as a selectable baseline. Compare it with optimized
+  alternatives on identical data. Require exact raw results and the same
+  interpretation, including on partial tiles and partially filled warps.
+- Offer meaningful combinations of thread-local accumulation, block-local
+  shared partial histograms, global or warp-aggregated atomics, logical
+  subgroups, shuffle or shared-memory reductions and multi-stage merges.
+  Document permitted subgroup sizes, active masks, participation in
+  barriers and per-stage ownership. Prove partial counts cannot overflow.
+- Expose elements per thread, tile shape, traversal, padding, partial count
+  and dynamic shared bytes only for compatible kernels. Derive tile area
+  from its axes. Check byte formulas, alignment, limits and synchronization.
+  Keep 256 scientific bins regardless of padding.
+- Compare pageable and pinned host storage, synchronous and asynchronous
+  copies, allocation per execution and reuse, and one or multiple streams.
+  Bound buffer lifetime and memory per stream. For copy/compute overlap
+  require device capability, pinned staging, independent chunks and
+  correctly ordered streams. Confirm actual overlap with a timeline before
+  claiming it. See [NVIDIA transfer guidance](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#asynchronous-and-overlapping-transfers-with-computation).
+- Compare theoretical occupancy with profiler observations where available.
+  Report slowdowns and missing profiler access. No minimum speedup is required.
+
+## M06 multi-GPU execution
+
+- Select an explicit list of device IDs or a device count. Resolve a count
+  deterministically in visible ordinal order, verifying distinct physical
+  devices. Reject disagreement, duplicate devices, insufficient devices or
+  ambiguous physical identities. Multiple logical instances of one board do
+  not establish physical scaling.
+- Support static contiguous partitioning and round-robin assignment, bounded
+  batches, batched transfers where supported, explicit image quotas for
+  contiguous partitions and per-device launch and stream settings. Quotas
+  must sum to the image count. Record planned and actual image IDs per GPU.
+- Use one host worker and private workspace per device, validate per-device
+  limits and join all workers. Verify exactly-once processing, ordered results,
+  corrupt input handling and per-job or worker failures. Reject empty workloads. Test uneven
+  batches and workloads with fewer images than selected devices.
+- Keep host scheduling tests separate from runs on two or more physical GPUs.
+  If hardware is unavailable, retain the implementation and mark physical
+  validation unavailable. Never substitute repeated runs on a single GPU.
+
+## M07 benchmarking
+
+- Accept versioned configuration files, explicit cases and Cartesian products.
+  Sweep independent block counts, thread or warp requests, block and grid
+  shapes, widths, heights, distributions, tile shapes, elements per thread,
+  memory, aggregation, reduction, transfers, streams, batch sizes, GPU counts
+  and scheduling policies. Include CPU thread counts and dynamic policies
+  as candidates only when supported, otherwise record the reason.
+- Treat alternative spellings as a union of choices. Resolve every candidate
+  with the ordinary validator. Deduplicate by normalized effective plan,
+  workload identity, hardware, scientific method and timing policy. Preserve
+  aliases and their requested settings. Never collapse intentional repetitions
+  or different shapes with equal products.
+- Bound candidate expansion, elapsed time and peak memory. Check product
+  overflow before enumeration, use bounded iteration and stop dispatch at a
+  limit. Preserve completed results and label omitted work with a reason.
+  Test duplicate, unsupported, skipped, failed and numerically mismatched cases.
+- Apply the [experimental protocol](experiments.md). Compare on one host and
+  source revision, warm up, record each repetition and export machine-readable
+  JSON and CSV plus plots. Preserve raw configuration, hardware, comparison,
+  allocation, H2D, kernel, D2H and host timings. Exclude unverified comparisons.
+
+## M08 CPU threading and scheduling
+
+- Retain the serial reference. Vary worker counts including one, chunk size
+  in declared units, static and dynamic scheduling and thread-local
+  aggregation. Check exact coverage and race-free merging on uneven workloads.
+- Compare static GPU assignment with bounded dynamic queues, chunking and
+  load balancing on mixed image sizes. Preserve job IDs, stable outputs and
+  error isolation. Record actual assignments, per-worker time, idle time
+  when observable, peak memory and total makespan.
+
+## M09 final integration
+
+Expose all implemented choices consistently in the CLI, configuration
+files and [Colab workflow](colab_workflow.md#planned-colab-acceptance).
+Verify documented defaults, precedence, incompatibilities, examples and
+replay from a clean environment. Run the full CPU regression suite and
+each available hardware suite. Account for all skipped or unsupported
+configurations, missing measurements and unresolved limitations. Preserve
+the source, environment and raw evidence for the course report and
+presentation.

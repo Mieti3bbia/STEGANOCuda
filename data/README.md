@@ -8,7 +8,9 @@ test cases in `tests/fixtures/` and version experiment parameters in
 `benchmarks/configs/`. The suite uses `tests/fixtures/tiny.pgm` for file I/O
 and insufficient statistical support, and `tests/fixtures/analysis.pgm`
 for the [hand-calculated analysis](../docs/algorithm_traceability.md#acceptance-evidence).
-No external images are needed.
+No external images are needed. The [M03 trial](../README.md#generate-and-verify-a-controlled-trial)
+uses `tiny.pgm` as its original. Keep each generated PGM and its JSON
+manifest together in a fresh directory under `synthetic/` for longer runs.
 
 Record source, version, license, checksums, conversion history and seeds.
 Preserve originals. Conversion can alter image statistics. Ground truth

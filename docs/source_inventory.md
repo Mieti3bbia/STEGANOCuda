@@ -83,7 +83,18 @@ separate from the research literature.
 | T04 | [Sakharnykh, Fast Histograms Using Shared Atomics on Maxwell](https://developer.nvidia.com/blog/gpu-pro-tip-fast-histograms-using-shared-atomics-maxwell/), 2015 | URL list, line ID 04 | Selected sections. Two-stage histograms and hardware dependence. |
 | T05 | [Westphal, Voting and Shuffling to Optimize Atomic Operations](https://developer.nvidia.com/blog/voting-and-shuffling-optimize-atomic-operations/), 2015 | URL list, line ID 05 | Selected sections. Optional warp-level tuning. |
 | T06 | [Programming Systems with Multiple GPUs](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html) | URL list, line ID 06 | Selected sections. Device selection and per-thread resource ownership. |
-| T07 | [Nsight Compute documentation](https://docs.nvidia.com/nsight-compute/) | URL list, line ID 07 | Index only. Detailed profiler procedures and permissions unverified. |
+| T07 | [Nsight Compute documentation](https://docs.nvidia.com/nsight-compute/) | URL list, line ID 07 | Index and [Profiling Guide](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html) occupancy section inspected. Target profiler access remains unverified. |
+
+For the [configuration design](execution_configuration.md) the engineering
+review also covered T01 on [launch coordinates](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html)
+and [warps](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html),
+T02 §10.1.2 on [copy and compute overlap](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#asynchronous-and-overlapping-transfers-with-computation),
+and the CUDA Runtime API entries for [device properties](https://docs.nvidia.com/cuda/cuda-runtime-api/structcudaDeviceProp.html),
+[kernel attributes](https://docs.nvidia.com/cuda/cuda-runtime-api/structcudaFuncAttributes.html),
+[occupancy](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__OCCUPANCY.html)
+and [free memory](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html).
+These sources describe API semantics. Device and kernel limits must still
+be queried on the execution host.
 
 ## Other cited material and gaps
 
@@ -92,6 +103,8 @@ separate from the research literature.
 | [He et al., GPU polar coding architecture](https://link.springer.com/article/10.1186/s13635-026-00249-3), 2026, specification reference 9 | External metadata and abstract only | Optional related work outside the baseline |
 | [Netpbm PGM format](https://netpbm.sourceforge.net/doc/pgm.html) and [comment rules](https://netpbm.sourceforge.net/doc/pbm.html) | External format descriptions inspected | M01 supports a single P5 image with maxval 255 |
 | NIST Digital Library of Mathematical Functions, [§8.4](https://dlmf.nist.gov/8.4) and [§8.8](https://dlmf.nist.gov/8.8) | Selected equations 8.4.5, 8.4.6 and 8.8.2 inspected | M02 chi-square upper tail for integer degrees of freedom |
+| C++ draft [predefined engines](https://eel.is/c%2B%2Bdraft/rand.predef) and [Mersenne Twister](https://eel.is/c%2B%2Bdraft/rand.eng.mers) | Selected definitions inspected | M03 deterministic generator parameters, seeding and reference output |
+| [RFC 9923](https://www.rfc-editor.org/rfc/rfc9923.html) | Sections 2 and 5 inspected | M03 FNV-1a 64-bit fingerprints for accidental mixups |
 | [BOSSbase 1.01](https://dde.binghamton.edu/download/) | No local dataset, access and terms unverified | Optional evaluation |
 | [REVEAL](https://doi.org/10.17026/PT/DITX0A) | Paper available, dataset absent and terms unverified | Optional evaluation |
 | [DIV2K](https://data.vision.ee.ethz.ch/cvl/DIV2K/) | No local dataset, access and terms unverified | Optional throughput workloads |
@@ -101,3 +114,9 @@ working tree based on `080724791a2fc42912910b2c51dca2faf7991597`. P03 page
 25 confirms the polynomial and root rule in P02. The [RS specification](rs_method.md)
 records the model, limitations and hand calculations. No missing paper
 blocks the selected M02 methods. P04 remains outside the baseline.
+
+For M03 the local use cases on page 2 and the project specification on
+pages 3 and 8 supply the trial requirements and fidelity formulas. P06
+PDF page 2 provides background on parallel image processing. The
+[trial definition](algorithm_traceability.md#m03-controlled-experiments)
+records which sequence and file format decisions belong to this project.

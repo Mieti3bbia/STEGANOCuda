@@ -8,5 +8,7 @@ The [Colab notebook](../notebooks/SteganoCUDA_Colab.ipynb) writes to an
 independent runtime output directory and can export a ZIP. Save the archive
 before disconnecting. Keep the revision, environment, configuration and test
 status with each run. Only report measurements actually taken on the recorded
-hardware. The M02 diagnostics archive also includes `analysis.txt`,
-`analysis.json` and `tiny.json` for the two bundled fixtures.
+hardware. The diagnostics archive includes `analysis.txt`, `analysis.json`
+and `tiny.json` for the two bundled fixtures. M03 adds the generated
+`trial.pgm`, three manifests (`trial.json`, `repeat.json`, `control.json`)
+and the verification reports `fidelity.json` and `clean-fidelity.json`.
