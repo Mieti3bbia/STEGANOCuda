@@ -30,11 +30,18 @@ endif()
 add_library(stegano_domain STATIC src/domain/image.cpp)
 target_include_directories(stegano_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
-add_library(stegano_io STATIC src/io/pgm_codec.cpp)
+add_library(stegano_io STATIC src/io/pgm_codec.cpp src/io/report_writer.cpp src/io/write_new.cpp)
 target_link_libraries(stegano_io PUBLIC stegano_domain)
 
+add_library(stegano_analysis STATIC
+    src/application/analysis_service.cpp
+    src/compute/backend_factory.cpp
+    src/compute/cpu/cpu_serial_backend.cpp
+    src/statistics/statistics_interpreter.cpp)
+target_link_libraries(stegano_analysis PUBLIC stegano_domain)
+
 add_executable(steganocuda src/cli/main.cpp)
-target_link_libraries(steganocuda PRIVATE stegano_io)
+target_link_libraries(steganocuda PRIVATE stegano_io stegano_analysis)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -54,6 +61,19 @@ if(BUILD_TESTING)
         "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tiny.pgm"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/cli.cmake")
     set_tests_properties(build.cpu domain.image io.pgm cli.pgm PROPERTIES LABELS "cpu")
+
+    foreach(unit IN ITEMS histogram pair_score rs)
+        add_executable(test_${unit} tests/unit/${unit}.cpp)
+        target_link_libraries(test_${unit} PRIVATE stegano_analysis)
+        add_test(NAME analysis.${unit} COMMAND test_${unit})
+        set_tests_properties(analysis.${unit} PROPERTIES LABELS "cpu")
+    endforeach()
+
+    add_test(NAME cli.analyze COMMAND ${CMAKE_COMMAND}
+        "-DCLI=$<TARGET_FILE:steganocuda>"
+        "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/analyze.cmake")
+    set_tests_properties(cli.analyze PROPERTIES LABELS "cpu")
 
     if(STEGANO_ENABLE_CUDA)
         add_executable(stegano_cuda_smoke tests/integration/cuda_smoke.cu)

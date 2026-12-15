@@ -6,21 +6,32 @@ A research project for the MSc in Computer Science at the University of Camerino
 The project will compare equivalent sequential CPU, naive CUDA, optimized CUDA
 and multi-GPU implementations of classical image statistics. Research questions
 include the cost of data transfers, histogram contention, reductions and batch
-scaling. The planned CLI will analyze a single image without a cover image or
+scaling. The CLI analyzes a single image without a cover image or
 annotations. Statistical indicators alone cannot establish that an image
 contains hidden information. Ground truth belongs only to controlled, reproducible
-experiments. All application processing will be classical, with no AI or ML.
+experiments. All application processing is classical, with no AI or ML.
 
-**M01 · CPU foundation.** The C++17 CLI validates, inspects and copies
-8-bit grayscale PGM files. It uses an owning image value type and a binary
-codec. Statistical analysis starts in M02. Controlled experiments, GPU
-computation, batch execution and benchmarks are pending.
+**M02 · Sequential CPU analysis.** The C++17 CLI validates, inspects, copies
+and analyzes 8-bit grayscale PGM files. The CPU reference computes a histogram,
+the pair score Q, a chi-square statistic and upper tail, and regular/singular
+(RS) counts with an estimated rate when admissible. All eight CPU tests passed
+locally and in an [independent Colab Release run](docs/algorithm_traceability.md#m02-colab-validation)
+on 15 December 2026. Both fixtures matched their expected results.
+See the [Colab instructions](docs/colab_workflow.md#validate-m02-on-colab)
+to repeat the checks. Controlled experiments, GPU computation, batch
+execution and benchmarks are outside M02.
+
+**M01 independently validated on Google Colab.** Commit
+`080724791a2fc42912910b2c51dca2faf7991597` passed 4/4 CPU tests and
+5/5 tests in the CUDA-enabled build on one Tesla T4. Both CLIs ran.
+See the [validation record](docs/algorithm_traceability.md#m01-validation)
+for the environment and scope.
 
 ## Build and test
 
 Use CMake 3.24 or newer with CTest, a C++17 compiler and a compatible build tool
 such as Make, Ninja or Visual Studio. Run from the repository root. The tests
-use a bundled six-pixel fixture and require no external datasets or test framework.
+use two bundled PGM fixtures and require no external datasets or test framework.
 
 ### CPU only (default)
 
@@ -30,9 +41,44 @@ cmake --build build/cpu --config Release --parallel
 ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
 ```
 
-This path works without a CUDA toolkit or GPU. Expect four passing tests
-covering the toolchain (`build.cpu`), image invariants (`domain.image`),
-the codec (`io.pgm`) and CLI behavior (`cli.pgm`).
+This path works without a CUDA toolkit or GPU. Expect eight passing tests.
+Four cover the foundation. The others cover histogram counts, pair statistics,
+RS analysis and the end-to-end analysis command.
+
+### Analyze one image
+
+```sh
+./build/cpu/steganocuda analyze --input tests/fixtures/analysis.pgm
+./build/cpu/steganocuda analyze --input tests/fixtures/analysis.pgm --backend cpu --format json
+./build/cpu/steganocuda analyze --input tests/fixtures/tiny.pgm --output build/tiny.json
+```
+
+In PowerShell with Ninja use `.\build\cpu\steganocuda.exe`. Both `cpu`
+(default) and `cpu-serial` select the sequential implementation. Unsupported
+backends are rejected. Text is the default on stdout. With `--output` the
+default is JSON. Override either with `--format text` or `--format json`.
+Reports use exclusive file creation. Choose a fresh file for every export.
+
+| Check on `analysis.pgm` | Expected result |
+| --- | --- |
+| Histogram | 30 pixels, counts 12, 3, 3, 12 at intensities 0, 1, 254, 255 |
+| Pair diagnostic | Q = 10.8 over two nonempty pairs |
+| Chi-square | χ² = 5.4, one degree of freedom, upper tail ≈ 0.02013675155 |
+| RS | Six complete groups, six excluded pixels, ≈ 0.38196601125 bits/pixel |
+
+This tiny synthetic example checks the arithmetic. Its rate and p-value
+cannot establish that any information is hidden. Q uses all nonempty pairs.
+The [chi-square model](docs/algorithm_traceability.md#chi-square-statistic-and-upper-tail)
+uses one representative per category and pools sparse counts. The
+[RS estimator](docs/rs_method.md) assumes spatially scattered replacement.
+Small images, noise and the original image structure can bias the estimate.
+
+The `steganocuda.analysis.v1` JSON report contains the source path, backend,
+dimensions, all 256 bins, pair support, chi-square results, four RS count
+triples and validity statuses. The text view omits empty bins. Successful
+analysis returns 0 even when a metric is inconclusive. For example,
+`tiny.pgm` gives Q = 6, `insufficient_categories` for chi-square and
+`insufficient_groups` for RS. Unavailable values are JSON `null`.
 
 ### Inspect or copy an image
 
@@ -109,9 +155,9 @@ future result analysis.
 
 The [design proposal](Documents/SteganoCUDA_Implementation_Context.md) separates
 application services, numerical computation, execution policy and host-side
-interpretation. The planned dependency flow is CLI → services → compute backend
-→ raw counts → common statistics. Batch execution composes one backend per
-worker. CPU and domain headers must remain independent of CUDA.
+interpretation. The M02 path runs from CLI to `AnalysisService`, then through
+`IComputeBackend` to raw counts and `StatisticsInterpreter`. The CLI calls
+`ReportWriter` for export. CPU and domain headers remain independent of CUDA.
 
 | Path | Responsibility |
 | --- | --- |
@@ -120,7 +166,7 @@ worker. CPU and domain headers must remain independent of CUDA.
 | `include/stegano/` | Public domain, application, compute, statistics, execution and I/O headers |
 | `src/cli/`, `src/application/` | Command handling and use-case orchestration |
 | `src/domain/`, `src/statistics/`, `src/io/` | Value types, interpretation and comparison, codecs and export |
-| `src/compute/cpu/`, `src/compute/cuda/` | Planned serial and threaded implementations, CUDA resources and `kernels/` |
+| `src/compute/cpu/`, `src/compute/cuda/` | Sequential CPU reference and reserved space for future CUDA resources and kernels |
 | `src/execution/` | Device discovery, scheduling and bounded workers |
 | [scripts/](scripts/), [notebooks/](notebooks/) | Build, test and remote orchestration |
 | [tests/](tests/) | Unit tests, integration checks and small deterministic fixtures |

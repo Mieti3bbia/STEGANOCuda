@@ -91,12 +91,13 @@ separate from the research literature.
 | --- | --- | --- |
 | [He et al., GPU polar coding architecture](https://link.springer.com/article/10.1186/s13635-026-00249-3), 2026, specification reference 9 | External metadata and abstract only | Optional related work outside the baseline |
 | [Netpbm PGM format](https://netpbm.sourceforge.net/doc/pgm.html) and [comment rules](https://netpbm.sourceforge.net/doc/pbm.html) | External format descriptions inspected | M01 supports a single P5 image with maxval 255 |
+| NIST Digital Library of Mathematical Functions, [§8.4](https://dlmf.nist.gov/8.4) and [§8.8](https://dlmf.nist.gov/8.8) | Selected equations 8.4.5, 8.4.6 and 8.8.2 inspected | M02 chi-square upper tail for integer degrees of freedom |
 | [BOSSbase 1.01](https://dde.binghamton.edu/download/) | No local dataset, access and terms unverified | Optional evaluation |
 | [REVEAL](https://doi.org/10.17026/PT/DITX0A) | Paper available, dataset absent and terms unverified | Optional evaluation |
 | [DIV2K](https://data.vision.ee.ethz.ch/cvl/DIV2K/) | No local dataset, access and terms unverified | Optional throughput workloads |
 
-No missing paper blocks the foundation. The [RS decisions](rs_method.md) and
-hand-checked examples still need to be recorded before implementing that method.
-If evidence remains ambiguous, defer only the affected estimator. Any alternative
-method needs separate approval. Update this inventory when reviewing another
-version, obtaining a source or verifying dataset permissions.
+For M02 the local P01 §4.1 and P02 §§2–3.1 were checked again against the
+working tree based on `080724791a2fc42912910b2c51dca2faf7991597`. P03 page
+25 confirms the polynomial and root rule in P02. The [RS specification](rs_method.md)
+records the model, limitations and hand calculations. No missing paper
+blocks the selected M02 methods. P04 remains outside the baseline.

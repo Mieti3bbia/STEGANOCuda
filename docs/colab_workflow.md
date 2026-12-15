@@ -14,8 +14,9 @@ The build has no dependency on the reference collection.
 
 Use `git status --short --branch` and `git rev-parse HEAD` to identify a clean
 revision that is available on the selected remote branch. A local SHA cannot
-identify uncommitted changes. Select a revision containing the M01 CLI and
-its binary fixture, or use snapshot mode for local changes.
+identify uncommitted changes. The [validated M01 revision](algorithm_traceability.md#m01-validation)
+predates `analyze`. Select a revision containing M02 or use snapshot mode for
+the current local changes.
 
 ## 2. Connect and configure
 
@@ -66,7 +67,7 @@ Configure authorized authentication through Git outside the notebook.
 Never put access tokens in cells, URLs, logs or outputs. If the runtime
 cannot authenticate, manually supply an authorized source archive containing
 `CMakeLists.txt`, `scripts/`, `include/`, `src/` and `tests/`. Preserve
-`tests/fixtures/tiny.pgm` as binary and the shell scripts with LF endings.
+both `.pgm` fixtures as binary and the shell scripts with LF endings.
 
 1. Record the original commit and dirty status when preparing the snapshot.
    Record the archive SHA-256 if the source differs from the commit. Verify
@@ -80,7 +81,95 @@ cannot authenticate, manually supply an authorized source archive containing
 Use a clean pinned checkout for measured comparisons. A dirty snapshot is
 suitable for local development and correctness checks.
 
-## 4. Compile and test
+## Validate M02 on Colab
+
+The CPU checks need only a standard Linux CPU runtime. The M01 SHA identifies
+the base of the uncommitted M02 snapshot. It cannot reproduce the new
+implementation by itself. Use either the snapshot instructions below or a
+clean M02 checkout after a separately authorized push.
+
+### Local source snapshot
+
+For the prepared local handoff, open `build/SteganoCUDA-M02-Validate.ipynb`
+in Colab and run all cells. Choose the matching ZIP when prompted. That
+notebook pins the digest, selects CPU mode and runs the full checks.
+The notebook and ZIP are local build artifacts. The following manual steps
+give the same CPU build and CLI checks without the prepared notebook.
+
+In a new Colab notebook, run this Python cell and select the locally prepared
+`build/SteganoCUDA-M02-<sha256>.zip`. Check the 64-character digest against
+the original local filename. Only use an archive you trust. Its source ID is
+the archive digest and its original dirty status is true.
+
+```python
+from google.colab import files
+from pathlib import Path
+import hashlib, io, os, tempfile, zipfile
+
+((filename, payload),) = files.upload().items()
+digest = hashlib.sha256(payload).hexdigest()
+if not filename.startswith(f"SteganoCUDA-M02-{digest}"):
+    raise ValueError("Check the archive name and SHA-256.")
+root = Path(tempfile.mkdtemp(prefix="m02-", dir="/content"))
+with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+    archive.extractall(root)
+os.environ["STEGANO_ROOT"] = str(root)
+os.environ["STEGANO_SNAPSHOT"] = digest
+print(root, digest)
+```
+
+For an existing verified M02 Git checkout, skip the upload and set
+`os.environ["STEGANO_ROOT"]` to its absolute path in a Python cell after
+importing `os`. Remove any stale `STEGANO_SNAPSHOT` environment variable.
+
+### Independent CPU checks
+
+Run the following cell. Every build gets a fresh directory. On a Git
+checkout, check the printed SHA against the intended M02 commit. For an
+uploaded snapshot the cell prints its digest and original dirty status.
+
+```bash
+%%bash
+set -euo pipefail
+cd "$STEGANO_ROOT"
+if [[ -d .git ]]; then
+    git rev-parse HEAD
+    test -z "$(git status --porcelain)"
+else
+    echo "Snapshot SHA-256 ${STEGANO_SNAPSHOT:?missing digest} (dirty=true)"
+fi
+test -f src/compute/cpu/cpu_serial_backend.cpp
+run=$(mktemp -d /content/m02-run-XXXXXXXX)
+echo "Validation directory $run"
+bash scripts/check_environment.sh
+bash scripts/build.sh --cpu --release --build-dir "$run/cpu"
+bash scripts/run_tests.sh --cpu --release --build-dir "$run/cpu" --junit "$run/ctest.xml"
+cli="$run/cpu/steganocuda"
+"$cli" info --input tests/fixtures/tiny.pgm
+"$cli" copy --input tests/fixtures/tiny.pgm --output "$run/copy.pgm"
+cmp tests/fixtures/tiny.pgm "$run/copy.pgm"
+"$cli" analyze --input tests/fixtures/analysis.pgm --backend cpu
+"$cli" analyze --input tests/fixtures/analysis.pgm --format json --output "$run/analysis.json"
+"$cli" analyze --input tests/fixtures/tiny.pgm --format json --output "$run/tiny.json"
+python3 -m json.tool "$run/analysis.json" > /dev/null
+python3 -m json.tool "$run/tiny.json" > /dev/null
+```
+
+Expect eight CPU passes. The CLI test parses JSON and verifies error handling.
+The 5 × 6 image gives Q = 10.8, χ² = 5.4, df = 1, an upper tail near
+0.02013675155 and an RS rate near 0.38196601125 bits/pixel. The tiny image
+must have null estimates with `insufficient_categories` and
+`insufficient_groups`. Save the output, environment, source identifier and
+JUnit XML before ending the session.
+
+### Project notebook and optional CUDA discovery
+
+For the full export workflow use the updated project notebook. After uploading
+the snapshot in that same runtime, set `CHECKOUT = root`, `SOURCE = "snapshot"`,
+`SNAPSHOT_SHA256 = digest`, `SNAPSHOT_DIRTY = True`, `COMMIT_SHA = ""` and
+`MODE = "cpu"` in section 01. Alternatively use a clean pinned M02 checkout.
+Sections 10–11 validate both numerical and inconclusive results automatically.
+In `auto` or `cuda` mode, device discovery remains separate from CPU statistics.
 
 Sections 08–10 use the same scripts as a Linux terminal. The commands below
 use default paths from the repository root. The notebook supplies per-run
@@ -114,16 +203,18 @@ fails, and failures from CMake and CTest propagate to the calling cell.
 | Fewer than two suitable physical devices | Run the available tests and leave physical multi-GPU measurements unavailable. |
 | Numerical or build failure | Preserve logs, inspect the first failing step and rerun after correcting the cause. Never substitute stale binaries. |
 
-The CPU suite runs `build.cpu`, `domain.image`, `io.pgm` and `cli.pgm`.
+The CPU suite runs `build.cpu`, `domain.image`, `io.pgm`, `cli.pgm`,
+`analysis.histogram`, `analysis.pair_score`, `analysis.rs` and `cli.analyze`.
 The optional `build.cuda` check reports runtime device discovery. It runs
 no image kernels. A CTest skip is separate from an executed test.
 
 Section 11 runs the compiled CPU CLI on the 3 × 2 binary PGM in
 `tests/fixtures/`. Check for `pixels=6` and a byte-for-byte match. The
 fixture already has a canonical header. Each rerun creates a fresh temporary
-copy and removes it after verification. The CLI logs remain in the run folder.
+copy and removes it after verification. The next cell verifies `analyze`
+against both bundled fixtures. The CLI logs remain in the run folder.
 
-## 5. Experiments, export and recovery
+## Experiments, export and recovery
 
 Section 12 is pending. Once UC-05 is approved and implemented, start with
 a small correctness workload before opting into full configurations. Follow
@@ -131,8 +222,9 @@ the [experiment protocol](experiments.md). Compare CPU and GPU runs on the
 same host, commit and input set.
 
 Section 13 packages the run's source metadata, environment, build output,
-test logs, JUnit reports, `info.log` and `copy.log` into a ZIP next to the
-run directory. Review the archive before sharing it.
+test logs, JUnit reports, `info.log`, `copy.log`, `analysis.txt`,
+`analysis.json` and `tiny.json` into a ZIP next to the run directory.
+Review the archive before sharing it.
 Set `DOWNLOAD = True` or point `EXPORT_DIR` at
 persistent storage before executing the export cell. If an earlier script
 fails after creating the run directory, run section 13 manually to save the

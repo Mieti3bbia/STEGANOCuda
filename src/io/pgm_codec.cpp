@@ -1,12 +1,10 @@
 #include "stegano/io/pgm_codec.hpp"
+#include "write_new.hpp"
 
-#include <cerrno>
-#include <cstdio>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <utility>
 
 namespace stegano::io {
@@ -123,24 +121,7 @@ void PgmCodec::write(const std::filesystem::path& path, const Image& image) {
     const std::string header = "P5\n" + std::to_string(image.width()) + " " +
                                std::to_string(image.height()) + "\n255\n";
 
-    // Exclusive create also protects aliases of the input without a check/open race.
-#ifdef _WIN32
-    std::FILE* output = _wfopen(path.c_str(), L"wbx");
-#else
-    std::FILE* output = std::fopen(path.c_str(), "wbx");
-#endif
-    if (!output) {
-        const int error = errno;
-        throw std::system_error(error, std::generic_category(), "cannot create output: " + path.string());
-    }
-
-    const bool complete = std::fwrite(header.data(), 1, header.size(), output) == header.size() &&
-                          std::fwrite(pixels.data(), 1, pixels.size(), output) == pixels.size();
-    if (std::fclose(output) != 0 || !complete) {
-        std::error_code cleanup_error;
-        std::filesystem::remove(path, cleanup_error);
-        throw std::runtime_error("failed to write PGM output: " + path.string());
-    }
+    write_new(path, header, {reinterpret_cast<const char*>(pixels.data()), pixels.size()});
 }
 
 } // namespace stegano::io

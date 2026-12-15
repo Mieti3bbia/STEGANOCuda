@@ -8,4 +8,5 @@ The [Colab notebook](../notebooks/SteganoCUDA_Colab.ipynb) writes to an
 independent runtime output directory and can export a ZIP. Save the archive
 before disconnecting. Keep the revision, environment, configuration and test
 status with each run. Only report measurements actually taken on the recorded
-hardware. The M01 archive contains diagnostics and CLI output only.
+hardware. The M02 diagnostics archive also includes `analysis.txt`,
+`analysis.json` and `tiny.json` for the two bundled fixtures.
