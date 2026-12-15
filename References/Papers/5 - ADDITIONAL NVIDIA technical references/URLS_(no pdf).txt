@@ -1,0 +1,8 @@
+Access useful resources about NVIDIA technical references by those URLs
+
+01: https://docs.nvidia.com/cuda/cuda-programming-guide/index.html
+02: https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html?highlight=bank
+04: https://developer.nvidia.com/blog/gpu-pro-tip-fast-histograms-using-shared-atomics-maxwell/
+05: https://developer.nvidia.com/blog/voting-and-shuffling-optimize-atomic-operations/?utm_source=chatgpt.com
+06: https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html?utm_source=chatgpt.com
+07: https://docs.nvidia.com/nsight-compute/?utm_source=chatgpt.com
