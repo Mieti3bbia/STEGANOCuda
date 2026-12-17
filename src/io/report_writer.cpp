@@ -59,7 +59,7 @@ constexpr auto limitations =
     "The chi-square tail assumes balanced random replacement. RS depends on image structure "
     "and can be unreliable for small or noisy samples. Neither proves hidden content.";
 
-void quote(std::ostream& out, const std::string& value) {
+void quote(std::ostream& out, std::string_view value) {
     constexpr char hex[] = "0123456789abcdef";
     out << '"';
     for (char ch : value) {
@@ -156,7 +156,117 @@ void text(std::ostream& out, const AnalysisResult& r, const std::string& source)
     out << "  " << label(r.rs.status) << '\n' << limitations << '\n';
 }
 
+void shape(std::ostream& out, execution::Shape value) {
+    out << '[' << value.x << ',' << value.y << ',' << value.z << ']';
+}
+
+void device_json(std::ostream& out, const execution::DeviceRun& d) {
+    out << "{\"ordinal\":" << d.ordinal << ",\"visible_devices\":" << d.visible_devices
+        << ",\"model\":";
+    quote(out, d.model);
+    out << ",\"uuid\":\"" << d.uuid << "\",\"compute_capability\":\"" << d.major << '.' << d.minor
+        << "\",\"sm_count\":" << d.sm_count << ",\"warp_size\":" << d.limits.warp_size
+        << ",\"driver_api_version\":" << d.driver << ",\"runtime_version\":" << d.runtime
+        << ",\"toolkit_version\":" << d.toolkit << ",\"max_block_dim\":";
+    shape(out, d.limits.block);
+    out << ",\"max_grid_dim\":";
+    shape(out, d.limits.grid);
+    out << ",\"max_threads_per_block\":" << d.limits.threads_per_block
+        << ",\"max_threads_per_sm\":" << d.limits.threads_per_sm
+        << ",\"shared_bytes_per_block\":" << d.limits.shared_bytes
+        << ",\"total_bytes\":" << d.total_memory << ",\"free_bytes_before_allocation\":" << d.free_memory
+        << ",\"allocation_bytes\":" << d.allocation_bytes << '}';
+}
+
+void launch_json(std::ostream& out, const execution::Launch& p) {
+    out << "{\"kernel\":\"" << execution::name(p.kernel) << "\",\"status\":\""
+        << (p.work_items ? "completed" : "no_work") << "\",\"geometry\":\""
+        << (p.spatial ? "2d" : "1d") << "\",\"grid_mode\":\"" << execution::name(p.mode)
+        << "\",\"automatic_block\":" << p.automatic_block
+        << ",\"block_reduced_for_limits\":" << p.reduced_block
+        << ",\"limited_grid\":" << p.limited_grid
+        << ",\"columns\":" << p.columns << ",\"rows\":" << p.rows
+        << ",\"work_items\":" << p.work_items << ",\"block_dim\":";
+    shape(out, p.block);
+    out << ",\"grid_dim\":";
+    if (p.work_items) shape(out, p.grid);
+    else out << "null";
+    out << ",\"threads_per_block\":" << p.threads_per_block << ",\"blocks\":" << p.blocks
+        << ",\"launched_threads\":" << p.threads << ",\"warps_per_block\":" << p.warps_per_block
+        << ",\"launched_warps\":" << p.warps << ",\"logical_lane_utilization\":";
+    if (p.work_items) out << p.lane_fill;
+    else out << "null";
+    out << ",\"kernel_max_threads\":" << p.limits.threads_per_block
+        << ",\"registers_per_thread\":" << p.limits.registers_per_thread
+        << ",\"static_shared_bytes\":" << p.limits.static_shared_bytes
+        << ",\"max_dynamic_shared_bytes\":" << p.limits.max_dynamic_bytes
+        << ",\"dynamic_shared_bytes\":0,\"max_resident_warps_per_sm\":" << p.max_warps_per_sm
+        << ",\"theoretical_active_blocks_per_sm\":";
+    if (p.work_items) out << p.active_blocks_per_sm;
+    else out << "null";
+    out << ",\"theoretical_active_warps_per_sm\":";
+    if (p.work_items) out << p.active_warps_per_sm;
+    else out << "null";
+    out << ",\"theoretical_occupancy\":";
+    if (p.work_items) out << p.theoretical_occupancy;
+    else out << "null";
+    out << ",\"achieved_occupancy\":null,\"achieved_occupancy_status\":\""
+        << (p.work_items ? "not_profiled" : "no_work") << "\"}";
+}
+
 } // namespace
+
+std::string ReportWriter::render(const ExecutionReport& r) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out << std::boolalpha << std::setprecision(std::numeric_limits<double>::max_digits10)
+        << "{\"schema\":\"steganocuda.execution.v1\",\"command\":";
+    quote(out, r.command);
+    out << ",\"status\":";
+    quote(out, r.outcome);
+    out << ",\"requested\":{";
+    bool first = true;
+    for (const auto& option : r.requested) {
+        if (!first) out << ',';
+        first = false;
+        quote(out, option.first);
+        out << ':';
+        quote(out, option.second);
+    }
+    out << "},\"workload\":{\"width\":" << r.input.width() << ",\"height\":" << r.input.height()
+        << ",\"pixels\":" << r.input.pixels().size()
+        << ",\"raster_id\":\"" << FixtureFiles::hex_id(domain::raster_id(r.input)) << '"';
+    if (r.experiment_id) out << ",\"experiment_id\":\"" << FixtureFiles::hex_id(*r.experiment_id) << '"';
+    if (r.requested.count("--synthetic")) {
+        out << ",\"generator\":\"matrix.v1\"";
+        if (r.requested.at("--synthetic") == "constant" && !r.requested.count("--intensity")) {
+            out << ",\"default_intensity\":0";
+        }
+    }
+    out << "},\"comparison\":{\"reference\":\"cpu-serial\",\"status\":\""
+        << (r.device ? "passed" : "reference") << "\"},\"effective\":{\"backend\":";
+    quote(out, r.backend);
+    out << ",\"device\":";
+    if (r.device) {
+        device_json(out, *r.device);
+        out << ",\"policy\":\"naive.v1\",\"aggregation\":\""
+            << (r.command == "generate" ? "none" : "global-atomics") << "\","
+               "\"transfer\":\"synchronous\",\"host_memory\":\"pageable\","
+               "\"streams\":1,\"buffer_reuse\":false";
+    } else {
+        out << "null";
+    }
+    out << ",\"kernels\":[";
+    if (r.device) {
+        for (std::size_t i = 0; i < r.device->launches.size(); ++i) {
+            if (i) out << ',';
+            launch_json(out, r.device->launches[i]);
+        }
+    }
+    out << "]}}\n";
+    return out.str();
+}
 
 std::string ReportWriter::render(const domain::AnalysisResult& result,
                                  const std::filesystem::path& source, ReportFormat format) {

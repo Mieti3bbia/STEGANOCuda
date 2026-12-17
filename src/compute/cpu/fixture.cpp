@@ -1,4 +1,5 @@
 #include "stegano/compute/cpu_serial_backend.hpp"
+#include "../trial_map.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -53,6 +54,17 @@ private:
 };
 
 } // namespace
+
+domain::Image::Pixels trial_map(const domain::Image& cover, domain::FixtureConfig config) {
+    TrialSequence sequence(config, cover);
+    const auto& pixels = cover.pixels();
+    domain::Image::Pixels decisions(pixels.size());
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        const auto sample = sequence.next(pixels[i], pixels.size() - i);
+        decisions[i] = sample.selected ? (sample.expected & 1U) : 2U;
+    }
+    return decisions;
+}
 
 domain::Image CpuSerialBackend::generate_fixture(const domain::Image& cover,
                                                 domain::FixtureConfig config) {

@@ -1,6 +1,7 @@
 # Milestone acceptance criteria
 
-**M03 is the current baseline.** M04–M09 are planned. This document refines
+**M04 passed independent GPU validation on 17 December 2026.** M05–M09
+are planned. This document refines
 [the original sequence](../Documents/SteganoCUDA_Implementation_Context.md)
 §11 using the [execution configuration architecture](execution_configuration.md)
 and the [specification](../Documents/SteganoCUDA_Project_Specification.pdf)
@@ -13,7 +14,7 @@ validated implementation are separate kinds of evidence.
 | M01 · FR01 | Image and PGM I/O | [Independent CPU and CUDA discovery checks](algorithm_traceability.md#m01-validation) |
 | M02 · FR03–04 | Sequential analysis | [Eight CPU tests and hand-calculated reference values](algorithm_traceability.md#m02-colab-validation) |
 | M03 · FR02 | Controlled experiments and fidelity | [Twelve CPU tests and verified Colab export](algorithm_traceability.md#m03-colab-validation) |
-| [M04](#m04-naive-cuda) · FR05 | One physical GPU | Runtime geometry, full coverage and agreement with serial CPU |
+| [M04](#m04-naive-cuda) · FR05 | One physical GPU | [15 CPU and two CUDA tests passed on Colab](algorithm_traceability.md#m04-colab-validation) |
 | [M05](#m05-optimized-cuda) · FR06 | Optimized kernels and transfers | Correctness and resource evidence against both baselines |
 | [M06](#m06-multi-gpu-execution) · FR07 | Static distribution of independent images | Complete, unique, ordered jobs and physical device evidence |
 | [M07](#m07-benchmarking) · FR08 | Controlled parameter sweeps | Reproducible, bounded comparisons with raw observations and export |
@@ -26,6 +27,12 @@ payloads, unrelated matrix algorithms or simulated hardware results enter
 these milestones. FR10 and FR12 remain separate extensions.
 
 ## M04 naive CUDA
+
+The [local checks](algorithm_traceability.md#m04-local-validation) and
+[independent Colab run](algorithm_traceability.md#m04-colab-validation)
+confirmed agreement with the serial reference on one Tesla T4. The
+[reproduction steps](colab_workflow.md#validate-m04-on-colab) include
+the required build, launch and export checks.
 
 The goal is to vary launch policy on one real GPU using the same executable
 and obtain the same numerical results as the sequential reference. Keep
@@ -48,8 +55,9 @@ to their own milestones.
 
 ### Worked acceptance vectors
 
-The following values are expected by calculation. No CUDA execution is
-claimed. Use legal device limits or mark the specific case unsupported.
+The following values are calculated expectations. See the
+[validation record](algorithm_traceability.md#m04-colab-validation) for
+the observed results. Use legal device limits or mark the case unsupported.
 
 | Workload and geometry | Expected result |
 | --- | --- |
@@ -91,11 +99,11 @@ where legal. Include a concentrated image and a dispersed seeded image.
   missing checks. A correctness failure excludes that comparison from
   performance summaries.
 
-### Proposed M04 CLI examples
+### M04 CLI examples
 
-These are future acceptance scenarios. The commands require M04 and will
-be rejected by the current M03 executable. The existing [build and test scripts](colab_workflow.md#project-notebook-and-optional-cuda-discovery)
-remain the starting point. Use a single CUDA-enabled Release binary here.
+Use the [build and test scripts](colab_workflow.md#project-notebook-and-optional-cuda-discovery)
+to build a single CUDA-enabled Release binary. Choose a fresh execution
+report path on each run.
 
 ```bash
 cli=./build/cuda/steganocuda
@@ -112,10 +120,9 @@ cli=./build/cuda/steganocuda
   --warps-per-block 4 --grid-mode hybrid --grid-limit 2
 ```
 
-The M04 handoff must provide the final implemented syntax, settings still
-planned, device and kernel restrictions, numerical tests, exact Colab
-commands, changed documents and unresolved limitations. **Start M05 only
-after independent M04 validation on Colab and user authorization.**
+The [launch contract](execution_configuration.md#m04-launch-contract)
+documents the available controls and restrictions. Independent M04
+validation is complete. **M05 still requires user authorization.**
 
 ## M05 optimized CUDA
 

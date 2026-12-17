@@ -2,7 +2,9 @@
 
 M01 implements the shared FR01 image input and output path. M02 implements
 UC-03 on the sequential CPU. M03 adds UC-01 and UC-02 on the same backend.
-The remaining rows describe planned work.
+M04 implements the corresponding single-GPU computations under FR05 and
+[passed validation on one Tesla T4](#m04-colab-validation).
+FR06–FR08 describe planned work.
 The CPU and CUDA smoke tests cover toolchain
 and device discovery separately. Use the [source inventory](source_inventory.md)
 to identify the reviewed versions of P01–P20 and T01–T07.
@@ -24,7 +26,8 @@ identify the checks required before claiming backend equivalence.
 | UC-02, FR02 (M03) | Recovery and fidelity, specification §2.3, use cases p. 2 | `src/compute/cpu/fixture.cpp`, `src/statistics/fidelity.cpp`, `src/io/report_writer.cpp` | `experiment.fidelity`, `io.fixture`, `cli.fixture` |
 | UC-03, FR03 (M02) | Histogram, Q and grayscale chi-square. Context §5, specification §3.1, P01 §4.1 pp. 8–11 | `src/compute/cpu/cpu_serial_backend.cpp`, `src/statistics/statistics_interpreter.cpp` | `tests/unit/histogram.cpp` and `tests/unit/pair_score.cpp` cover hand counts, exact sums, sparse pairs, pooling, wide arithmetic and reference tails |
 | UC-03, FR04 (M02) | RS counts and estimator. P02 §§2–3.1, P03 pp. 23–25, [RS specification](rs_method.md) | Same backend and interpreter, `src/application/analysis_service.cpp` | `tests/unit/rs.cpp` covers hand-checked groups, signed endpoints, incomplete groups, degenerate cases and validity reasons |
-| UC-01–03 and UC-05, FR05–06 | Equivalent serial, naive CUDA and optimized CUDA computations. Specification §5, P07, P11–P14, T01–T04 | `include/stegano/compute/`, `src/compute/cpu/`, `src/compute/cuda/kernels/` | `tests/integration/backend_agreement.cpp` for exact raw outputs, floating tolerances, block tails and unsupported configurations |
+| UC-01–03, FR05 (M04) | Serial CPU and naive CUDA. Specification §5 variant V2, T01–T02 | `src/compute/cuda/cuda_backend.cu`, `src/compute/cuda/kernels/naive.cuh`, `src/execution/` | `execution.launch`, `execution.matrix`, `cli.execution`, `build.cuda` and `cuda.agreement` |
+| UC-01–03 and UC-05, FR06 (M05 planned) | Optimized CUDA aggregation. Specification §5, P07, P11–P14, T01–T04 | `src/compute/cuda/kernels/` | Compare with serial and naive results before measuring. |
 | UC-04, FR07 | Bounded independent jobs, stable per-image results. Specification §6.1, P15–P16 and T06 | `src/application/batch_executor.cpp`, `src/execution/` | `tests/integration/batch.cpp` for ordering, exactly-once completion, corrupt images, duplicate IDs and conditional physical device checks |
 | UC-05, FR08 | Comparable workloads, validation, timing and export. Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.cpp`, `src/statistics/result_comparator.cpp`, `src/io/report_writer.cpp` | `tests/integration/benchmark_report.cpp` for metadata, mismatches, missing hardware, valid JSON and escaped CSV |
 
@@ -343,6 +346,99 @@ The clean control reported zero changes, inapplicable BER and infinite
 PSNR. This run establishes the serial reference for M04. It provides
 no GPU equivalence or performance evidence.
 
+## M04 single-device CUDA
+
+The [project specification](../Documents/SteganoCUDA_Project_Specification.pdf)
+§5 defines the V2 global atomic baseline. The [launch contract](execution_configuration.md#m04-launch-contract)
+sets the work domain and ownership rules. The four [CUDA kernels](../src/compute/cuda/kernels/naive.cuh)
+share the [cursor](../include/stegano/execution/traversal.hpp) exercised
+by the host coverage tests. Each traversal partitions one logical domain
+by coordinate residues. There are no inter-thread barriers or shared
+partial aggregates. Each block can execute independently.
+
+| Kernel | Preserved method | Device storage during the operation |
+| --- | --- | --- |
+| `histogram` | All N original samples, direct global 64-bit increments at the intensity index | Input plus 256 counters and 12 RS counters for the combined analysis |
+| `rs` | [M02 signed transformations](rs_method.md) for all complete groups. Use the original row stride. One increment in each of four triples per group. | Shared input allocation with histogram, no extra raster. Skip an empty domain. |
+| `fixture` | The [host sequence](../src/compute/cpu/fixture.cpp) records a reference bit or the unselected marker 2 per pixel. The device independently applies the decision to the original sample. | Original, decision vector and output, 3N bytes |
+| `fidelity` | Replay identical decisions. Atomically accumulate bit errors, unexpected pixels, changed pixels, squared error and maximum absolute difference. Keep the M03 bound for arbitrary observed inputs. | Original, decision vector, observed raster and one fixed-size counter structure |
+
+For N pixels and R groups, analysis visits N + R work items. Controlled
+generation and verification each take a linear host preparation pass and
+N device work items. Each launch also schedules every requested thread,
+including any that immediately exit. Global atomics can serialize on a
+concentrated distribution. There are no performance claims for M04.
+
+The [device backend](../src/compute/cuda/cuda_backend.cu) validates both
+analysis plans before dispatch. It checks the current memory budget and
+actual allocations separately. The application compares each completed
+candidate with a fresh CPU reference through the [exact comparator](../src/statistics/result_comparator.cpp).
+The shared host interpreter runs only after agreement. Both services
+include serial validation overhead. The optional execution JSON records
+the first-order launch quantities and [occupancy estimates](execution_configuration.md#warps-and-occupancy).
+No profiler observations are synthesized.
+
+### M04 local validation
+
+Source base `ed8dd494a53236a9e7e870e935b30540a68672da` is M03. The
+uncommitted M04 source ZIP has SHA-256
+`cf5b238b9d984be634c475c7b914572ff3605cd1e82eff163fbb4ddfcb668862`.
+
+| Evidence | Outcome |
+| --- | --- |
+| Windows C++17, Clang 23.1.7, CMake 3.31.6, Ninja | All 15 CPU tests passed in Release, strict Debug and Debug with AddressSanitizer and UndefinedBehaviorSanitizer. Release with testing disabled built and displayed help. |
+| [Launch tests](../tests/unit/launch.cpp) | Host checks for scope, limits, overflow, partial warps and exact ownership across widths 1–41 and four heights. Supplied limits are test inputs only. |
+| [Matrix tests](../tests/unit/matrix.cpp) and [CLI tests](../tests/integration/execution_cli.cmake) | All six distributions, seeded vectors, M03 decision mapping, comparison failures, report identity, invalid inputs and file protection passed. |
+| Independent CPU calculations | 60 synthetic cases matched independently generated P5 rasters, fingerprints and analysis results. All 36 intact and 36 deliberately altered M03 trials matched the reference calculations. |
+| Offline NVIDIA NVRTC 13.0.88 | All four kernels compiled for sm_75, sm_80, sm_90 and sm_120. These targets are compilation checks only. |
+| Linux x86-64 cross-build from Windows | Clang compiled all 32 C++ and CUDA translation units with NVIDIA 13.0.88 headers and sm_75 device code. LLD linked the CUDA-enabled CLI and both hardware test binaries against the Linux runtime. |
+| Notebook checks on Windows | The source notebook and prepared notebook ran locally in CPU mode with simulated upload, Git Bash and temporary local paths. The prepared notebook rejected the wrong archive and identified incomplete evidence. |
+
+The Windows machine lacked the MSVC host compiler required by NVCC and
+an accessible NVIDIA GPU. The Linux executables were cross-linked only.
+
+### M04 Colab validation
+
+On 17 December 2026 the owner independently built and tested the
+[M04 source snapshot](#m04-local-validation) in a Google Colab GPU runtime.
+All 62 source entries matched the working tree at review. The SHA-256
+identifies the tested source separately from the M03 base commit.
+
+| Evidence | Verified result |
+| --- | --- |
+| Run | `20261217T101204Z_cf5b238b9d98_9c6ac7gi`, started at 10:12:04 UTC |
+| Diagnostics ZIP SHA-256 | `6538c66933274d411bbc1fcb450754ab94f2e5f5540f14bfd190344a01058869` |
+| Export | All 33 expected entries passed CRC checks. The build and test paths, metadata, agreement record and export refer to the same run. The export reports `complete=true`, `missing=[]` and `gpu_validation=passed`. |
+| Release builds | Ubuntu 24.04.5 LTS, GCC 13.3.0, CMake/CTest 3.31.10, NVCC 13.0.88, CUDA architecture selection `native` |
+| Hardware | One Tesla T4, compute capability 7.5, 40 SMs, warp size 32, driver 580.82.07, 15,360 MiB reported by `nvidia-smi` |
+| CTest and JUnit | All 15 CPU tests, `build.cuda` and [`cuda.agreement`](../tests/integration/backend_agreement.cpp) ran and passed. No skips or failures. |
+
+The five archived CPU/GPU report pairs agreed exactly after excluding
+the backend label. The review also reproduced the uniform raster, histogram,
+pair score, chi-square results and four RS tallies independently.
+
+- **Uniform matrix.** Seed 42 produced raster ID `62e8707619e0b4f2` at
+  37 × 11. With an 8 × 4 block, automatic grids were 5 × 3 for 407 pixels
+  and 2 × 3 for 99 complete RS groups. Eleven row-end pixels were excluded
+  from RS. The [RS equation](rs_method.md) reduced to −8x + 4 = 0. Its
+  root x = 1/2 makes the rate undefined. Both backends correctly reported
+  `singular_denominator` and a null rate.
+- **Bundled images.** The manual launch on `analysis.pgm` used three blocks
+  of 33 threads each and reproduced the [M02 values](#acceptance-evidence).
+  The hybrid grid on `tiny.pgm` covered all six samples. RS recorded
+  `no_work` and preserved the `insufficient_groups` result.
+- **Controlled trial.** Four warps per block generated the M03 fixture.
+  The notebook checked the bytes against the CPU output. Both manifests
+  identify experiment `2637aeaf7265bf9e`. A single three-thread block
+  verified six pixels with zero bit errors, three changes, MSE 0.5 and
+  PSNR ≈ 51.1411035653 dB. The CPU clean control had zero changes.
+
+This run establishes single-device agreement for the exercised cases.
+Compute Sanitizer was optional and was not requested. The 50% occupancy
+reported for the uniform matrix is theoretical. Achieved occupancy,
+speedup and multi-GPU scaling remain unmeasured. See the
+[Colab reproduction steps](colab_workflow.md#validate-m04-on-colab).
+
 ## Boundaries for future implementation
 
 - `ApplicationController` validates requests and delegates to `FixtureService`,
@@ -352,10 +448,9 @@ no GPU equivalence or performance evidence.
   completed host results such as `RawAnalysis` with `Histogram256` and `RsCounts`.
   `StatisticsInterpreter` produces an `AnalysisResult` with validity information.
   Keep the same host interpretation across future backends.
-- The `make_backend` factory currently selects `CpuSerialBackend`. Future
-  variants include an optional `CpuThreadedBackend`
-  or a single-device `CudaBackend` with a private RAII `CudaWorkspace`.
-  `DeviceRegistry` validates availability. Keep CUDA headers private.
+- The `make_backend` factory selects `CpuSerialBackend` or the conditional
+  single-device `CudaBackend`. M04 uses private per-operation RAII buffers.
+  Reuse, optimized variants and CPU threading belong to later milestones.
 - Multi-GPU execution composes workers and per-device backends. Scheduling
   must leave the numerical method unchanged. `ResultComparator` checks the CPU
   reference before the runner records a comparison in `BenchmarkReport`.

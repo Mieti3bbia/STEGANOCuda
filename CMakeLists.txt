@@ -21,21 +21,25 @@ if(STEGANO_ENABLE_CUDA)
             "Check nvcc and CUDACXX, or configure a CPU build with -DSTEGANO_ENABLE_CUDA=OFF.")
     endif()
     enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
     set(CMAKE_CUDA_STANDARD 17)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
     set(CMAKE_CUDA_EXTENSIONS OFF)
     message(STATUS "CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")
 endif()
 
-add_library(stegano_domain STATIC src/domain/image.cpp src/domain/fixture.cpp)
+add_library(stegano_domain STATIC src/domain/image.cpp src/domain/fixture.cpp src/domain/matrix.cpp)
 target_include_directories(stegano_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+
+add_library(stegano_execution STATIC src/execution/config.cpp src/execution/launch.cpp)
+target_include_directories(stegano_execution PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 add_library(stegano_io STATIC
     src/io/pgm_codec.cpp
     src/io/fixture_files.cpp
     src/io/report_writer.cpp
     src/io/write_new.cpp)
-target_link_libraries(stegano_io PUBLIC stegano_domain)
+target_link_libraries(stegano_io PUBLIC stegano_domain stegano_execution)
 
 add_library(stegano_analysis STATIC
     src/application/analysis_service.cpp
@@ -43,9 +47,16 @@ add_library(stegano_analysis STATIC
     src/compute/backend_factory.cpp
     src/compute/cpu/cpu_serial_backend.cpp
     src/compute/cpu/fixture.cpp
+    src/statistics/result_comparator.cpp
     src/statistics/statistics_interpreter.cpp
     src/statistics/fidelity.cpp)
-target_link_libraries(stegano_analysis PUBLIC stegano_domain)
+target_link_libraries(stegano_analysis PUBLIC stegano_domain stegano_execution)
+if(STEGANO_ENABLE_CUDA)
+    target_sources(stegano_analysis PRIVATE src/compute/cuda/cuda_backend.cu)
+    target_compile_definitions(stegano_analysis PUBLIC STEGANO_CUDA=1)
+    target_link_libraries(stegano_analysis PRIVATE CUDA::cudart)
+    set_target_properties(stegano_analysis PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
+endif()
 
 add_executable(steganocuda src/cli/main.cpp)
 target_link_libraries(steganocuda PRIVATE stegano_io stegano_analysis)
@@ -99,9 +110,29 @@ if(BUILD_TESTING)
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixture_cli.cmake")
     set_tests_properties(io.fixture cli.fixture PROPERTIES LABELS "cpu")
 
+    foreach(unit IN ITEMS launch matrix)
+        add_executable(test_${unit} tests/unit/${unit}.cpp)
+        target_link_libraries(test_${unit} PRIVATE stegano_analysis)
+        add_test(NAME execution.${unit} COMMAND test_${unit})
+        set_tests_properties(execution.${unit} PROPERTIES LABELS "cpu")
+    endforeach()
+    add_test(NAME cli.execution COMMAND ${CMAKE_COMMAND}
+        "-DCLI=$<TARGET_FILE:steganocuda>"
+        "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+        "-DWITH_CUDA=${STEGANO_ENABLE_CUDA}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/execution_cli.cmake")
+    set_tests_properties(cli.execution PROPERTIES LABELS "cpu")
+
     if(STEGANO_ENABLE_CUDA)
         add_executable(stegano_cuda_smoke tests/integration/cuda_smoke.cu)
         add_test(NAME build.cuda COMMAND stegano_cuda_smoke)
         set_tests_properties(build.cuda PROPERTIES LABELS "cuda" SKIP_RETURN_CODE 77)
+
+        add_executable(test_backend_agreement tests/integration/backend_agreement.cpp)
+        target_include_directories(test_backend_agreement PRIVATE tests/unit)
+        target_link_libraries(test_backend_agreement PRIVATE stegano_analysis stegano_io CUDA::cudart)
+        add_test(NAME cuda.agreement COMMAND test_backend_agreement
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+        set_tests_properties(cuda.agreement PROPERTIES LABELS "cuda" SKIP_RETURN_CODE 77)
     endif()
 endif()

@@ -96,6 +96,14 @@ and [free memory](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__M
 These sources describe API semantics. Device and kernel limits must still
 be queried on the execution host.
 
+The M04 implementation review also checked the runtime calls for
+[kernel attributes](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EXECUTION.html)
+and [device management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html).
+The optional memory check uses the [Compute Sanitizer command reference](https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html)
+for memcheck and the error exit code. The M04 evidence covers
+[offline compilation](algorithm_traceability.md#m04-local-validation)
+and [execution on a Tesla T4](algorithm_traceability.md#m04-colab-validation).
+
 ## Other cited material and gaps
 
 | Source | Access | Decision |

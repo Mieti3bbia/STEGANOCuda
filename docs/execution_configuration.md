@@ -1,9 +1,10 @@
 # Execution configuration architecture
 
-**Design for M04–M09.** The current application is [M03](algorithm_traceability.md#m03-colab-validation).
-Only `cpu` and `cpu-serial` run computations today. All new flags, types and
-record fields below are proposed contracts. See the [milestone acceptance criteria](milestones.md)
-for when each must work.
+**M04 implementation and M05–M09 design.** Both builds support `cpu` and
+`cpu-serial`. The CUDA-enabled build also supports `cuda-naive` on a
+single device. The [Colab validation](algorithm_traceability.md#m04-colab-validation)
+passed on one Tesla T4. See the [milestone acceptance criteria](milestones.md) for
+which future controls belong to each backend.
 
 This addendum extends [the architecture](../Documents/SteganoCUDA_Implementation_Context.md)
 §§3–6 and [the specification](../Documents/SteganoCUDA_Project_Specification.pdf)
@@ -35,11 +36,14 @@ requested settings, effective settings, version and hardware record.
 
 ## Configuration flow
 
-The [CLI](../src/cli/main.cpp) currently parses command-specific options,
-and [make_backend](../src/compute/backend_factory.cpp) accepts a name.
-There is no general execution configuration, CUDA compute backend or
-benchmark runner. The [CUDA smoke test](../tests/integration/cuda_smoke.cu)
-checks runtime discovery only.
+The [CLI](../src/cli/main.cpp) parses command-specific options. The
+[execution parser](../src/execution/config.cpp) groups common and scoped
+choices by kernel. [make_backend](../src/compute/backend_factory.cpp) accepts
+the configuration or a backend name. [Launch resolution](../src/execution/launch.cpp)
+receives device and kernel limits from the [CUDA backend](../src/compute/cuda/cuda_backend.cu).
+The [CUDA smoke test](../tests/integration/cuda_smoke.cu) checks discovery.
+The separate [agreement test](../tests/integration/backend_agreement.cpp)
+exercises device computations.
 
 ```mermaid
 flowchart LR
@@ -56,10 +60,10 @@ flowchart LR
     B --> L
 ```
 
-| Proposed owner | Responsibilities |
+| Owner | Responsibilities |
 | --- | --- |
 | CLI and later file reader | Parse typed requests with explicit presence and source per option. Use the same names, units and validation from notebook and terminal. |
-| Domain | `WorkloadConfig` describes a file or synthetic matrix. `ExecutionConfig` selects backend, device and launch defaults. `KernelConfig` holds geometry, block and grid choices. Reuse one three-axis value type. Keep scientific settings in their existing domain types. |
+| Domain and execution | A path or [MatrixConfig](../include/stegano/domain/matrix.hpp) describes the source. [ExecutionConfig and KernelConfig](../include/stegano/execution/config.hpp) separate backend and device selection from common and local geometry. One Shape represents the three axes. Scientific settings stay in their domain types. |
 | Device discovery and backend factory | Discover the selected runtime device, query each compiled kernel, pass plain capability values to validation and construct one backend per worker. Keep CUDA headers and handles private to CUDA builds. |
 | Central validator | Merge the request, check use-case compatibility, resolve the input extent, then validate each kernel on its device. Return an immutable effective plan per launch or a precise failure. Use the same resolver for single runs and later sweeps. |
 | CUDA backend | Select the device before allocating a device-owned RAII workspace. Dispatch free kernels, check calls and launch errors, synchronize, check completion, copy results and release resources on the owning device. No silent CPU fallback. |
@@ -89,7 +93,9 @@ launch never spans devices.
    must identify the command, device and kernel where known, offending
    value, applicable limit or conflict, and a corrective action.
 
-For example, a file with an RS block of `8,8` and a CLI global block of
+M04 implements application defaults, global CLI arguments and per-kernel
+CLI overrides. Device lists and configuration files remain future work.
+For example, in M07 a file with an RS block of `8,8` and a CLI global block of
 `16,8` gives both kernels `16,8`. Adding `--rs-block-dim 8,4` on that CLI
 changes only RS. A global `--threads-per-block 128` and global
 `--block-dim 16,8` on the same CLI are redundant and must fail even though
@@ -126,11 +132,11 @@ RS mask and group width are scientific constants outside the tuning space.
 
 ## M04 launch contract
 
-The following syntax is proposed for the future `cuda-naive` backend.
-Use the same binary for all legal shapes. No control shown here is a
-working CUDA CLI option in M03.
+Use the CUDA-enabled binary with `analyze`, `generate` or `verify`.
+All legal shapes use the same binary. A CPU-only build explicitly rejects
+CUDA requests. The execution report is available on either backend.
 
-| Proposed option | Meaning and validation |
+| Option | Meaning and validation |
 | --- | --- |
 | `--backend cuda-naive --device D` | Select one visible runtime ordinal. If omitted for CUDA, use ordinal 0 after discovery and record its identity. The application default remains serial CPU. |
 | `--execution-output NEW_JSON` | Export a separate execution record to a fresh path. Preserve the existing meaning of `--output` for the scientific report or generated image. |
@@ -155,7 +161,7 @@ the winning grid specification. A scalar alias in 2D retains Y = 1.
 Use tuples to choose a different aspect ratio. An explicit block and a
 manual grid can vary separately, even on a tiny image.
 
-**Proposed default policy.** Start an unspecified block at 256 × 1 in 1D
+**Default policy.** Start an unspecified block at 256 × 1 in 1D
 or 16 × 16 in 2D. Restrict automatic axes to device limits, then halve the
 longer axis, rounding up and choosing Y on ties, until the block satisfies
 the device and kernel resource checks. If even one thread cannot run, fail.
@@ -201,7 +207,7 @@ Let `Sx = blockDim.x × gridDim.x`, and similarly for Y. A thread starts at
 
 ### Matrix inputs
 
-Propose `analyze --synthetic DISTRIBUTION --width W --height H` as an
+Use `analyze --synthetic DISTRIBUTION --width W --height H` as an
 alternative to `analyze --input FILE`. Create one host image first and pass
 the resulting pixels through the same analysis service. Make the same
 synthetic source available to the serial reference. Reserve `generate`
@@ -209,7 +215,7 @@ for M03 controlled trials. Reject mixed sources, unsupported distribution
 options, zero sizes, unrepresentable products and insufficient memory.
 Square and rectangular images follow the same rules.
 
-| Proposed distribution | Version 1 sample rule, zero-based x and y |
+| Distribution | Version 1 sample rule, zero-based x and y |
 | --- | --- |
 | `constant` | `--intensity` in 0…255, default 0 |
 | `gradient` | Horizontal floor(255 × x / (W − 1)), zero for W = 1 |
@@ -305,6 +311,23 @@ threads and six warps. No device performance has been inferred from this
 example. The count of active lanes during execution requires measurement.
 
 ### Evidence per execution
+
+The [M04 JSON writer](../src/io/report_writer.cpp) emits
+`steganocuda.execution.v1` when given `--execution-output NEW_JSON`.
+`requested` preserves explicit CLI strings, `workload` identifies the
+input, and `effective` holds the backend, device and per-kernel plans.
+The serial reference has a null device and an empty launch list.
+`comparison.status` is `reference` for CPU and `passed` after exact GPU
+agreement. A verification mismatch against a modified trial can still
+agree with the reference. The top-level status describes that trial outcome.
+For an empty RS domain the grid and occupancy are null and both launch
+totals are zero. `driver_api_version` is the CUDA driver API level. See
+`environment.txt` for the installed driver release and compiler version.
+
+The notebook run directory provides source provenance, environment and
+JUnit results. Failed calls report a diagnostic and no successful sidecar.
+The remaining benchmark and scheduling fields in this table are reserved
+for their corresponding milestones.
 
 | Record | Required fields when applicable |
 | --- | --- |

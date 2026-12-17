@@ -11,17 +11,19 @@ annotations. Statistical indicators alone cannot establish that an image
 contains hidden information. Ground truth belongs only to controlled, reproducible
 experiments. All application processing is classical, with no AI or ML.
 
-**M03 · Controlled experiments.** The sequential CPU now generates reproducible
+**M04 · Naive CUDA validated on one Tesla T4.** On 17 December 2026 the
+[independent Colab run](docs/algorithm_traceability.md#m04-colab-validation)
+passed all 15 CPU tests and both CUDA tests without skips. The four GPU
+kernels matched the serial reference for histogram counts, RS tallies,
+controlled fixtures and fidelity. The CLI checks every GPU result against
+the CPU before publishing it. See the [local checks](docs/algorithm_traceability.md#m04-local-validation)
+and [Colab reproduction steps](docs/colab_workflow.md#validate-m04-on-colab).
+
+**M03 · Controlled experiments.** The sequential CPU generates reproducible
 synthetic PGM fixtures and verifies saved samples against the matching cover
 and manifest. [All 12 CPU tests passed locally](docs/algorithm_traceability.md#m03-local-validation)
 in Release, Debug and a sanitizer build. The [independent Colab CPU run](docs/algorithm_traceability.md#m03-colab-validation)
 also passed all 12 tests on 15 December 2026.
-
-**M04 · Design only.** The [execution configuration architecture](docs/execution_configuration.md)
-defines runtime launch settings, validation, workload mapping and reporting.
-The [M04–M09 acceptance criteria](docs/milestones.md) describe the evidence
-required at each stage. The current CUDA build checks device discovery only.
-Image processing still uses the sequential CPU.
 
 **M02 · Sequential CPU analysis.** The C++17 CLI validates, inspects, copies
 and analyzes 8-bit grayscale PGM files. The CPU reference computes a histogram,
@@ -50,8 +52,22 @@ cmake --build build/cpu --config Release --parallel
 ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
 ```
 
-This path works without a CUDA toolkit or GPU. Expect twelve passing tests.
-Four cover the foundation, four cover analysis and four cover controlled trials.
+This path works without a CUDA toolkit or GPU. Expect 15 passing tests.
+The three new tests cover launch resolution, synthetic matrices and the CLI.
+
+### Analyze a synthetic matrix
+
+Use the same inputs with either build. Run from the repository root and use
+fresh paths for the optional scientific report and execution record.
+
+```sh
+./build/cpu/steganocuda analyze --synthetic uniform --width 37 --height 11 --seed 42 --execution-output build/cpu-run.json
+```
+
+Choose `uniform`, `binary` or `skewed` with an unsigned 32-bit seed,
+`constant` with an optional `--intensity 0..255`, or `gradient` or
+`checkerboard` without a seed. External PGM input retains its original
+dimensions. For 37 × 11 expect 407 samples, 99 RS groups and 11 ignored pixels.
 
 ### Generate and verify a controlled trial
 
@@ -89,7 +105,7 @@ for the exact sequence, manifest format, measurement denominators and limits.
 | --- | --- |
 | 0 | Command completed. A verified fixture matched exactly. |
 | 1 | Image, I/O, capacity or reference error. Invalid references yield a diagnostic without scores. |
-| 2 | Invalid CLI options or unsupported backend. |
+| 2 | Invalid CLI options, unsupported backend or rejected launch configuration. |
 | 3 | Verification completed with `recovery_mismatch` or `fixture_mismatch`. The report contains measured errors. |
 
 ### Analyze one image
@@ -167,9 +183,32 @@ ctest --test-dir build/cuda -C Release --verbose --no-tests=error
 CMake uses its toolchain default unless you supply
 `-DCMAKE_CUDA_ARCHITECTURES=native` on a machine with a supported GPU, or an
 explicit target list supported by your compiler. Use separate build directories
-for different toolchains. The CUDA build adds `build.cuda` to the CPU tests.
-It queries runtime device properties and skips on zero devices or a
-missing/incompatible driver. A pass establishes device discovery only.
+for different toolchains. The CUDA build adds `build.cuda` for runtime device
+discovery and `cuda.agreement` for the four kernels. Missing devices or an
+insufficient driver skip the hardware tests. Both must execute and pass to
+establish GPU correctness.
+
+### Configure one CUDA device
+
+Use the CUDA-enabled binary. The default backend remains serial CPU.
+For example, vary the launch without recompiling.
+
+```sh
+cli=./build/cuda/steganocuda
+"$cli" analyze --input tests/fixtures/analysis.pgm --backend cuda-naive --device 0 --threads-per-block 33 --num-blocks 3
+"$cli" analyze --synthetic uniform --width 37 --height 11 --seed 42 --backend cuda-naive --geometry 2d --block-dim 8,4 --grid-mode auto --output build/gpu.json --execution-output build/gpu-run.json
+"$cli" analyze --synthetic checkerboard --width 37 --height 11 --backend cuda-naive --geometry 2d --block-dim 8,4 --grid-dim 2,auto --rs-grid-dim 1,1
+"$cli" generate --backend cuda-naive --input tests/fixtures/tiny.pgm --output build/gpu-trial.pgm --manifest build/gpu-trial.json --rate 0.5 --seed 42 --warps-per-block 4
+"$cli" verify --backend cuda-naive --cover tests/fixtures/tiny.pgm --input build/gpu-trial.pgm --manifest build/gpu-trial.json --grid-mode hybrid --grid-limit 2
+```
+
+For the automatic 8 × 4 example, the histogram grid is 5 × 3 and the RS
+grid is 2 × 3. The [launch contract](docs/execution_configuration.md#m04-launch-contract)
+explains overrides, the three grid modes and coverage for short grids.
+The optional `--execution-output` JSON records requested options, actual
+geometry, hardware limits and theoretical occupancy. Achieved occupancy
+remains unmeasured. M04 includes a CPU comparison in every CUDA command.
+These runs provide correctness evidence only.
 
 ### Bash and Google Colab
 
@@ -201,7 +240,8 @@ future result analysis.
 
 The [design proposal](Documents/SteganoCUDA_Implementation_Context.md) separates
 application services, numerical computation, execution policy and host-side
-interpretation. The CLI calls `AnalysisService` for a single image and
+interpretation. See [execution configuration](docs/execution_configuration.md)
+and [milestone checks](docs/milestones.md). The CLI calls `AnalysisService` for a single image and
 `FixtureService` for controlled trials. Both use `IComputeBackend` and
 `StatisticsInterpreter`. `FixtureFiles` handles manifest I/O and paired
 output. `ReportWriter` exports results. CPU and domain headers remain
@@ -214,8 +254,8 @@ independent of CUDA.
 | `include/stegano/` | Public domain, application, compute, statistics, execution and I/O headers |
 | `src/cli/`, `src/application/` | Command handling and use-case orchestration |
 | `src/domain/`, `src/statistics/`, `src/io/` | Value types, interpretation and comparison, codecs and export |
-| `src/compute/cpu/`, `src/compute/cuda/` | Sequential CPU reference and reserved space for future CUDA resources and kernels |
-| `src/execution/` | Reserved for device discovery, scheduling and bounded workers |
+| `src/compute/cpu/`, `src/compute/cuda/` | Sequential reference, device discovery, resource ownership and four CUDA kernels |
+| `src/execution/` | Runtime configuration validation and per-kernel launch resolution |
 | [scripts/](scripts/), [notebooks/](notebooks/) | Build, test and remote orchestration |
 | [tests/](tests/) | Unit tests, integration checks and small deterministic fixtures |
 | [benchmarks/](benchmarks/README.md) | Versioned experiment configurations and procedures |

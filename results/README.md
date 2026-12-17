@@ -12,3 +12,10 @@ hardware. The diagnostics archive includes `analysis.txt`, `analysis.json`
 and `tiny.json` for the two bundled fixtures. M03 adds the generated
 `trial.pgm`, three manifests (`trial.json`, `repeat.json`, `control.json`)
 and the verification reports `fidelity.json` and `clean-fidelity.json`.
+
+For M04 check `export.json` first. The GPU acceptance run requires
+`complete` set to true and `gpu_validation` set to `passed`.
+Keep `m04-agreement.json`, both JUnit reports and the per-command
+`*-execution.json` records with their [original run](../docs/colab_workflow.md#validate-m04-on-colab).
+Theoretical occupancy is derived from launch and device limits.
+No achieved occupancy or speedup is measured by M04.
