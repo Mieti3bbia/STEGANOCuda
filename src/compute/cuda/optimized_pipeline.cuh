@@ -1,0 +1,261 @@
+#pragma once
+
+#include "kernels/optimized.cuh"
+#include "workspace.cuh"
+
+#include <algorithm>
+#include <climits>
+#include <cstring>
+
+namespace stegano::compute::gpu {
+
+using namespace execution;
+using naive::Count;
+using naive::Pixel;
+
+struct Job {
+    Operation op;
+    std::size_t width, height;
+    const Pixel* cover;
+    Pixel* decisions{}; // Generation reuses each consumed slice for the result.
+    const Pixel* test{};
+};
+
+inline dim3 dimensions(Shape s) { return dim3(s.x, s.y, s.z); }
+
+template<class Function>
+Launch plan(const ExecutionConfig& config, DeviceRun& run, Kernel id, Function fn,
+            std::uint64_t width, std::uint64_t rows, std::uint64_t instances) {
+    cudaFuncAttributes attrs{};
+    check(cudaFuncGetAttributes(&attrs, fn), name(id));
+    const auto requested = config.tuning.at(static_cast<std::size_t>(id)).requested_bytes;
+    if (requested > static_cast<unsigned>(attrs.maxDynamicSharedSizeBytes)) {
+        const auto cap = std::max(run.limits.shared_bytes, run.limits.optin_shared_bytes);
+        if (requested > INT_MAX || requested > cap || attrs.sharedSizeBytes > cap - requested) {
+            throw InvalidLaunch(std::string(name(id)) + " shared memory request exceeds device limit " +
+                                std::to_string(cap) + " bytes including static storage");
+        }
+        const auto status = cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                                 static_cast<int>(requested));
+        if (status != cudaSuccess) {
+            throw InvalidLaunch(std::string(name(id)) + " shared memory opt-in: " + cudaGetErrorString(status));
+        }
+        check(cudaFuncGetAttributes(&attrs, fn), "verify shared memory opt-in");
+    }
+    const KernelLimits limits{unsigned(attrs.maxThreadsPerBlock), unsigned(attrs.numRegs),
+                              attrs.sharedSizeBytes, unsigned(attrs.maxDynamicSharedSizeBytes)};
+    auto p = resolve(config, id, width, rows, run.limits, limits,
+        [fn](unsigned threads, std::uint64_t dynamic) {
+            int active{};
+            check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active, fn, int(threads),
+                  static_cast<std::size_t>(dynamic)), "query resident blocks");
+            return static_cast<unsigned>(active);
+        });
+    p.instances = instances;
+    run.launches.push_back(p);
+    return p;
+}
+
+// A partition has at most two heights. Resolve and validate both before
+// allocating resources or dispatching any work.
+struct BandPlan {
+    std::size_t pixels{}, inputs{}, output{}, partial{};
+    std::vector<Launch> stages;
+};
+
+inline BandPlan prepare_band(const Job& job, const ExecutionConfig& config, DeviceRun& run,
+                             std::uint64_t rows, std::uint64_t instances) {
+    BandPlan b;
+    if (!instances) return b;
+    const auto add = [&](Kernel k, auto fn) {
+        b.stages.push_back(plan(config, run, k, fn, job.width, rows, instances));
+    };
+    const auto n = checked_product(rows, job.width, "chunk pixels");
+    b.pixels = static_cast<std::size_t>(n);
+    const auto planes = job.op == Operation::analyze ? 1U : job.op == Operation::generate ? 2U : 3U;
+    const auto inputs = checked_product(n, planes, "chunk inputs");
+    if (inputs > SIZE_MAX) throw InvalidLaunch("chunk inputs exceed size_t");
+    b.inputs = static_cast<std::size_t>(inputs);
+    if (job.op == Operation::analyze) {
+        b.output = 268 * sizeof(Count);
+        const auto strategy = config.tuning.at(static_cast<std::size_t>(Kernel::histogram)).aggregation;
+        if (strategy == Aggregation::global) add(Kernel::histogram, optimized::global_histogram);
+        else if (strategy == Aggregation::warp) add(Kernel::histogram, optimized::warp_histogram);
+        else add(Kernel::histogram, optimized::shared_histogram);
+        if (strategy == Aggregation::partial) {
+            if (b.stages.front().partial_bytes > SIZE_MAX) throw InvalidLaunch("histogram partials exceed size_t");
+            b.partial = static_cast<std::size_t>(b.stages.front().partial_bytes);
+            b.stages.push_back(plan(config, run, Kernel::merge, optimized::merge, 256, 1, instances));
+        }
+        add(Kernel::rs, optimized::rs);
+    } else if (job.op == Operation::generate) {
+        b.output = b.pixels;
+        add(Kernel::fixture, optimized::fixture);
+    } else {
+        b.output = 5 * sizeof(Count);
+        add(Kernel::fidelity, optimized::fidelity);
+    }
+    return b;
+}
+
+inline optimized::Method method(Reduction reduction) {
+    if (reduction == Reduction::shared) return optimized::Method::shared;
+    if (reduction == Reduction::shuffle) return optimized::Method::shuffle;
+    return optimized::Method::thread;
+}
+
+// The device slab starts with aligned output counters, followed by any
+// dense partials, then byte planes. A fixture has only byte planes.
+struct Chunk {
+    const Job& job;
+    const BandPlan& band;
+    Slot& slot;
+    std::size_t offset;
+
+    Pixel* input() const { return slot.device + band.output + band.partial; }
+    void* destination() const {
+        return job.op == Operation::generate ? static_cast<void*>(job.decisions + offset) :
+                                               static_cast<void*>(slot.counters.data());
+    }
+
+    void upload() const {
+        const Pixel* sources[]{job.cover, job.decisions, job.test};
+        const auto n = band.pixels;
+        if (slot.pinned) {
+            for (std::size_t i = 0; i < band.inputs; i += n) {
+                std::memcpy(slot.pinned + band.output + i, sources[i / n] + offset, n);
+            }
+        }
+        slot.events.mark(upload_begin, slot.stream);
+        if (slot.stream) {
+            check(cudaMemcpyAsync(input(), slot.pinned + band.output, band.inputs,
+                                  cudaMemcpyHostToDevice, slot.stream), "async upload");
+        } else if (slot.pinned) {
+            check(cudaMemcpy(input(), slot.pinned + band.output, band.inputs,
+                             cudaMemcpyHostToDevice), "pinned upload");
+        } else {
+            for (std::size_t i = 0; i < band.inputs; i += n) {
+                check(cudaMemcpy(input() + i, sources[i / n] + offset, n,
+                                 cudaMemcpyHostToDevice), "pageable upload");
+            }
+        }
+        slot.events.mark(upload_end, slot.stream);
+    }
+
+    void compute() const {
+        const auto stream = slot.stream;
+        auto* counts = reinterpret_cast<Count*>(slot.device);
+        auto* partials = band.partial ? reinterpret_cast<Count*>(slot.device + band.output) : nullptr;
+        auto* pixels = input();
+        const auto n = band.pixels;
+        if (job.op != Operation::generate) {
+            check(cudaMemsetAsync(slot.device, 0, band.output, stream), "clear band counters");
+        }
+        slot.events.mark(kernels_begin, stream);
+        for (const auto& p : band.stages) {
+            if (!p.work_items) continue;
+            const auto grid = dimensions(p.grid);
+            const auto block = dimensions(p.block);
+            const auto bytes = static_cast<std::size_t>(p.dynamic_bytes);
+            const auto& t = p.tuning;
+            const Mapping work{p.spatial ? p.columns : p.work_items, p.spatial ? p.rows : 1,
+                t.tile_width ? t.tile_width : Count(block.x) * t.elements,
+                t.tile_height ? t.tile_height : block.y};
+            switch (p.kernel) {
+            case Kernel::histogram:
+                if (t.aggregation == Aggregation::global) {
+                    optimized::global_histogram<<<grid, block, 0, stream>>>(work, pixels, counts);
+                } else if (t.aggregation == Aggregation::warp) {
+                    optimized::warp_histogram<<<grid, block, 0, stream>>>(work, pixels, counts, t.subgroup);
+                } else {
+                    optimized::shared_histogram<<<grid, block, bytes, stream>>>(
+                        work, pixels, counts, partials, t.replicas, 256 + t.padding);
+                }
+                break;
+            case Kernel::merge:
+                optimized::merge<<<grid, block, 0, stream>>>(partials, band.stages.front().blocks, counts);
+                break;
+            case Kernel::rs:
+                optimized::rs<<<grid, block, bytes, stream>>>(work, pixels, job.width, counts + 256,
+                                                            method(t.reduction), t.subgroup);
+                break;
+            case Kernel::fixture:
+                optimized::fixture<<<grid, block, 0, stream>>>(work, pixels, pixels + n, slot.device);
+                break;
+            case Kernel::fidelity:
+                optimized::fidelity<<<grid, block, bytes, stream>>>(work, pixels, pixels + n, pixels + 2*n,
+                                                                   counts, method(t.reduction), t.subgroup);
+                break;
+            }
+            check(cudaGetLastError(), name(p.kernel));
+        }
+        slot.events.mark(kernels_end, stream);
+    }
+
+    void download() const {
+        slot.events.mark(download_begin, slot.stream);
+        if (slot.stream) {
+            check(cudaMemcpyAsync(slot.pinned, slot.device, band.output, cudaMemcpyDeviceToHost,
+                                  slot.stream), "async download");
+        } else {
+            check(cudaMemcpy(slot.pinned ? slot.pinned : destination(), slot.device, band.output,
+                             cudaMemcpyDeviceToHost), "download");
+        }
+        slot.events.mark(download_end, slot.stream);
+    }
+
+    void finish(std::array<Count, 268>& total, Timings& timings) const {
+        slot.events.collect(timings);
+        if (slot.pinned) std::memcpy(destination(), slot.pinned, band.output);
+        if (job.op == Operation::generate) return;
+        for (std::size_t i = 0; i < band.output / sizeof(Count); ++i) {
+            const auto v = slot.counters[i];
+            if (job.op == Operation::verify && i == 4) total[i] = std::max(total[i], v);
+            else total[i] = checked_sum(total[i], v, "row band counters");
+        }
+    }
+};
+
+inline std::array<Count, 268> execute(const Job& job, const ExecutionConfig& config,
+                                      DeviceRun& run, Workspace& workspace) try {
+    const auto& m = config.memory;
+    run.memory = m;
+    const auto bands = partition(job.height, m, run.limits.copy_engines);
+    run.chunks = bands.count;
+    const auto full = prepare_band(job, config, run, bands.rows, bands.long_count);
+    const auto tail = prepare_band(job, config, run, bands.short_rows, bands.count - bands.long_count);
+    // Grid extents are monotonic in row count for a fixed policy.
+    const auto data_bytes = checked_sum(full.inputs, full.output, "staging bytes");
+    workspace.prepare(run, checked_sum(data_bytes, full.partial, "device slab"), m.pinned ? data_bytes : 0);
+
+    std::array<Count, 268> total{};
+    std::vector<Chunk> wave;
+    wave.reserve(m.streams);
+    std::size_t offset = 0;
+    for (std::uint64_t i = 0; i < bands.count;) {
+        wave.clear();
+        while (i < bands.count && wave.size() < m.streams) {
+            const auto& band = i < bands.long_count ? full : tail;
+            wave.push_back({job, band, workspace[wave.size()], offset});
+            offset += band.pixels;
+            ++i;
+        }
+        for (const auto& chunk : wave) chunk.upload();
+        if (!m.overlap && wave.size() > 1) {
+            for (const auto& chunk : wave) chunk.slot.events.wait(upload_end);
+        }
+        for (const auto& chunk : wave) chunk.compute();
+        if (!m.overlap && wave.size() > 1) {
+            for (const auto& chunk : wave) chunk.slot.events.wait(kernels_end);
+        }
+        for (const auto& chunk : wave) chunk.download();
+        for (const auto& chunk : wave) chunk.finish(total, run.timings);
+    }
+    if (!m.reuse) workspace.release();
+    return total;
+} catch (...) {
+    workspace.discard();
+    throw;
+}
+
+} // namespace stegano::compute::gpu

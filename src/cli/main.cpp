@@ -31,12 +31,20 @@ constexpr std::string_view usage =
     "Compute options: [--format text|json] [--execution-output NEW_JSON]\n"
     "  [--backend cpu|cpu-serial"
 #ifdef STEGANO_CUDA
-    "|cuda-naive]\n"
+    "|cuda-naive|cuda-optimized]\n"
     "CUDA: [--device ID] [--geometry 1d|2d] [--grid-mode auto|manual|hybrid]\n"
     "  [--threads-per-block T | --warps-per-block P | --block-dim X[,Y[,1]]]\n"
     "  [--num-blocks G | --grid-dim X[,Y[,1]] | --grid-limit L]\n"
     "  Hybrid uses a 1D limit or one auto axis in 2D. Prefix launch options with\n"
     "  histogram-, rs-, fixture- or fidelity- for kernel-specific overrides.\n"
+    "CUDA optimized only (merge- sets separate 1D partial histogram merge geometry):\n"
+    "  [--traversal stride --elements-per-thread E | --traversal tiled --tile-width W --tile-height H]\n"
+    "  Histogram: [--aggregation-strategy global|warp|block|partial] [--memory-strategy global|shared]\n"
+    "  Shared histogram: [--partial-histograms P] [--padding N]\n"
+    "  RS and fidelity: [--reduction-strategy thread|shared|shuffle]\n"
+    "  [--subgroup-size 2|4|8|16|32] [--shared-memory-bytes N]\n"
+    "  [--host-memory pageable|pinned] [--transfer-strategy sync|async] [--buffer-reuse on|off]\n"
+    "  [--streams 1..32] [--chunk-rows R] [--overlap on|off]. Async requires pinned memory.\n"
 #else
     "] (CPU-only build)\n"
 #endif

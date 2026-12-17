@@ -83,7 +83,7 @@ separate from the research literature.
 | T04 | [Sakharnykh, Fast Histograms Using Shared Atomics on Maxwell](https://developer.nvidia.com/blog/gpu-pro-tip-fast-histograms-using-shared-atomics-maxwell/), 2015 | URL list, line ID 04 | Selected sections. Two-stage histograms and hardware dependence. |
 | T05 | [Westphal, Voting and Shuffling to Optimize Atomic Operations](https://developer.nvidia.com/blog/voting-and-shuffling-optimize-atomic-operations/), 2015 | URL list, line ID 05 | Selected sections. Optional warp-level tuning. |
 | T06 | [Programming Systems with Multiple GPUs](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html) | URL list, line ID 06 | Selected sections. Device selection and per-thread resource ownership. |
-| T07 | [Nsight Compute documentation](https://docs.nvidia.com/nsight-compute/) | URL list, line ID 07 | Index and [Profiling Guide](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html) occupancy section inspected. Target profiler access remains unverified. |
+| T07 | [Nsight Compute documentation](https://docs.nvidia.com/nsight-compute/) | URL list, line ID 07 | Index and [Profiling Guide](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html) occupancy section inspected. The [M05 Colab run](algorithm_traceability.md#m05-colab-validation) recorded active warp percentages on a Tesla T4. |
 
 For the [configuration design](execution_configuration.md) the engineering
 review also covered T01 on [launch coordinates](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html)
@@ -103,6 +103,14 @@ The optional memory check uses the [Compute Sanitizer command reference](https:/
 for memcheck and the error exit code. The M04 evidence covers
 [offline compilation](algorithm_traceability.md#m04-local-validation)
 and [execution on a Tesla T4](algorithm_traceability.md#m04-colab-validation).
+
+For [M05](algorithm_traceability.md#m05-optimized-cuda) the implementation
+review revisited P11, P13, P14 and T03 and checked the [warp mask rules](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#warp-vote-functions),
+[shared memory opt-in](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EXECUTION.html),
+[CUDA events](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html),
+[asynchronous transfers](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#asynchronous-and-overlapping-transfers-with-computation)
+and [Nsight Compute CLI](https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html).
+Historical hardware limits and reported speedups are specific to those publications.
 
 ## Other cited material and gaps
 

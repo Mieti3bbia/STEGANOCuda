@@ -11,6 +11,15 @@ annotations. Statistical indicators alone cannot establish that an image
 contains hidden information. Ground truth belongs only to controlled, reproducible
 experiments. All application processing is classical, with no AI or ML.
 
+**M05 · Optimized CUDA validated on one Tesla T4.** The
+`cuda-optimized` backend adds configurable histogram and reduction variants,
+tile traversal, reusable buffers and pinned multi-stream transfers on one GPU.
+The [17 December 2026 Colab run](docs/algorithm_traceability.md#m05-colab-validation)
+passed all 16 CPU and three CUDA tests without skips. Optimized results
+matched serial CPU and naive CUDA. Speedup remains unmeasured.
+See the [local checks](docs/algorithm_traceability.md#m05-local-validation)
+and [Colab reproduction steps](docs/colab_workflow.md#validate-m05-on-colab).
+
 **M04 · Naive CUDA validated on one Tesla T4.** On 17 December 2026 the
 [independent Colab run](docs/algorithm_traceability.md#m04-colab-validation)
 passed all 15 CPU tests and both CUDA tests without skips. The four GPU
@@ -52,8 +61,9 @@ cmake --build build/cpu --config Release --parallel
 ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
 ```
 
-This path works without a CUDA toolkit or GPU. Expect 15 passing tests.
-The three new tests cover launch resolution, synthetic matrices and the CLI.
+This path works without a CUDA toolkit or GPU. Expect 16 passing tests.
+The host suite covers execution policies, mapping, reduction indices and
+error handling independently of the hardware tests.
 
 ### Analyze a synthetic matrix
 
@@ -184,9 +194,9 @@ CMake uses its toolchain default unless you supply
 `-DCMAKE_CUDA_ARCHITECTURES=native` on a machine with a supported GPU, or an
 explicit target list supported by your compiler. Use separate build directories
 for different toolchains. The CUDA build adds `build.cuda` for runtime device
-discovery and `cuda.agreement` for the four kernels. Missing devices or an
-insufficient driver skip the hardware tests. Both must execute and pass to
-establish GPU correctness.
+discovery, `cuda.agreement` for the naive kernels and `cuda.optimized`
+for comparisons with both baselines. Missing devices or an insufficient
+driver skip the hardware tests. All three must run and pass for M05.
 
 ### Configure one CUDA device
 
@@ -209,6 +219,30 @@ The optional `--execution-output` JSON records requested options, actual
 geometry, hardware limits and theoretical occupancy. Achieved occupancy
 remains unmeasured. M04 includes a CPU comparison in every CUDA command.
 These runs provide correctness evidence only.
+
+### Compare optimized CUDA strategies
+
+These commands use the same host-generated pixels with three execution
+policies. Run from the repository root with a CUDA-enabled build.
+
+```bash
+cli=./build/cuda/steganocuda
+matrix=(--synthetic uniform --width 37 --height 11 --seed 42)
+"$cli" analyze "${matrix[@]}" --backend cpu
+"$cli" analyze "${matrix[@]}" --backend cuda-naive
+"$cli" analyze "${matrix[@]}" --backend cuda-optimized --geometry 2d \
+    --block-dim 8,4 --elements-per-thread 2 --aggregation-strategy partial \
+    --partial-histograms 2 --padding 1 --reduction-strategy shuffle \
+    --execution-output build/optimized-run.json
+```
+
+The last command requests two shared histograms per block and a separate
+merge. Expect 407 samples, 99 complete RS groups and 11 excluded pixels.
+The same backend supports `generate` and `verify`. See the
+[M05 options](docs/execution_configuration.md#m05-optimized-execution)
+for algorithm choices, per-kernel overrides, streaming and memory limits.
+The execution JSON includes single-call diagnostics. Profiling and
+controlled benchmarking have separate evidence requirements.
 
 ### Bash and Google Colab
 

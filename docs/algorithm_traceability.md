@@ -4,7 +4,8 @@ M01 implements the shared FR01 image input and output path. M02 implements
 UC-03 on the sequential CPU. M03 adds UC-01 and UC-02 on the same backend.
 M04 implements the corresponding single-GPU computations under FR05 and
 [passed validation on one Tesla T4](#m04-colab-validation).
-FR06–FR08 describe planned work.
+M05 implements FR06 and [passed the three-backend comparison](#m05-colab-validation).
+FR07–FR08 describe planned work.
 The CPU and CUDA smoke tests cover toolchain
 and device discovery separately. Use the [source inventory](source_inventory.md)
 to identify the reviewed versions of P01–P20 and T01–T07.
@@ -27,7 +28,7 @@ identify the checks required before claiming backend equivalence.
 | UC-03, FR03 (M02) | Histogram, Q and grayscale chi-square. Context §5, specification §3.1, P01 §4.1 pp. 8–11 | `src/compute/cpu/cpu_serial_backend.cpp`, `src/statistics/statistics_interpreter.cpp` | `tests/unit/histogram.cpp` and `tests/unit/pair_score.cpp` cover hand counts, exact sums, sparse pairs, pooling, wide arithmetic and reference tails |
 | UC-03, FR04 (M02) | RS counts and estimator. P02 §§2–3.1, P03 pp. 23–25, [RS specification](rs_method.md) | Same backend and interpreter, `src/application/analysis_service.cpp` | `tests/unit/rs.cpp` covers hand-checked groups, signed endpoints, incomplete groups, degenerate cases and validity reasons |
 | UC-01–03, FR05 (M04) | Serial CPU and naive CUDA. Specification §5 variant V2, T01–T02 | `src/compute/cuda/cuda_backend.cu`, `src/compute/cuda/kernels/naive.cuh`, `src/execution/` | `execution.launch`, `execution.matrix`, `cli.execution`, `build.cuda` and `cuda.agreement` |
-| UC-01–03 and UC-05, FR06 (M05 planned) | Optimized CUDA aggregation. Specification §5, P07, P11–P14, T01–T04 | `src/compute/cuda/kernels/` | Compare with serial and naive results before measuring. |
+| UC-01–03, FR06 (M05) | [Optimized CUDA](#m05-optimized-cuda). Specification §5, P11, P13–P14, T01–T04 | `src/compute/cuda/kernels/optimized.cuh`, `src/compute/cuda/optimized_pipeline.cuh`, `src/execution/optimization.cpp` | `execution.optimization`, `cli.execution`, `cuda.optimized` |
 | UC-04, FR07 | Bounded independent jobs, stable per-image results. Specification §6.1, P15–P16 and T06 | `src/application/batch_executor.cpp`, `src/execution/` | `tests/integration/batch.cpp` for ordering, exactly-once completion, corrupt images, duplicate IDs and conditional physical device checks |
 | UC-05, FR08 | Comparable workloads, validation, timing and export. Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.cpp`, `src/statistics/result_comparator.cpp`, `src/io/report_writer.cpp` | `tests/integration/benchmark_report.cpp` for metadata, mismatches, missing hardware, valid JSON and escaped CSV |
 
@@ -439,6 +440,94 @@ reported for the uniform matrix is theoretical. Achieved occupancy,
 speedup and multi-GPU scaling remain unmeasured. See the
 [Colab reproduction steps](colab_workflow.md#validate-m04-on-colab).
 
+## M05 optimized CUDA
+
+The [optimized kernels](../src/compute/cuda/kernels/optimized.cuh) implement
+FR06 for the same UC-01–03 inputs and M02/M03 definitions. No statistical
+estimator or decision threshold changes. The two CUDA variants return
+completed host results, and each service checks raw agreement against
+the serial CPU before publishing. The [launch and workspace contract](execution_configuration.md#m05-optimized-execution)
+defines the tunable choices, coverage and memory formulas.
+
+| Mechanism | Scientific or technical basis | Correctness condition |
+| --- | --- | --- |
+| Replicated shared histogram and dense merge | [P11](source_inventory.md) pp. 3–4, P13 pp. 4–5, T04 two-stage histogram | Each input increments one replica. All threads reach both initialization and completion barriers. One owner per bin per block sums replicas. A dense row includes explicit zeros. |
+| Warp aggregation | P13 p. 2 and [CUDA warp match functions](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#warp-match-functions) | One participating lane per equal key issues an atomic weighted by group size. The key includes the logical subgroup. The ballot implementation on older compilation targets uses the same keys. |
+| Shared tree and shuffle | P14 pp. 2–4, T03 slides 3, 14 and 31, [CUDA shuffle functions](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#warp-shuffle-functions) | A thread without work contributes zero and still participates. The shared tree keeps the middle item on odd rounds and synchronizes every round. A lane lacking a live partner reads itself and discards that read. |
+| Group analysis | [RS specification](rs_method.md) and M04 V2 | Tiles count groups horizontally. Each row begins at its original stride. The 12 sums use signed transformations without clamping. Zero groups retain the original inconclusive status. |
+| Controlled trials | [M03 experiment](#m03-controlled-experiments) | Generate one decision stream before splitting into rows. Fidelity combines four exact sums and the maximum absolute difference. Changing stream count cannot change the manifest. |
+
+All histogram, RS and fidelity partials use unsigned 64-bit counters.
+Each partial sum covers a subset of a disjoint domain, so no sum exceeds
+the corresponding complete nonnegative total. Squared errors are bounded
+by 65,025 times the image size, checked before dispatch. One partial
+histogram row per block has a single writer per bin. The merge reads
+those rows in the same stream after the first kernel completes.
+
+### M05 local validation
+
+The tested M05 working-tree snapshot is based on M04 commit
+`8f900cf41cfcb15580746b54c866146c1d72e840`. Its source ZIP SHA-256 is
+`a585d141af5d1b1dfe60994557f76dac7b0a732ee95375b51281b1552de1b19c`. The [M04 Colab run](#m04-colab-validation) remains
+the hardware record for the previous source.
+
+| Check | Local evidence |
+| --- | --- |
+| Windows Clang 23.1.7, CMake 3.31.6, Ninja | All 16 CPU tests passed in Release, strict Debug and AddressSanitizer plus UndefinedBehaviorSanitizer. Release with testing disabled built and displayed help. |
+| [Host optimization tests](../tests/unit/optimization.cpp) | Tile and stripe ownership, 1–32 active lanes, logical subgroups, shared trees for 1–1,024 threads, band coverage, occupancy arguments, opt-in and rejected sizes. Supplied limits are test inputs. |
+| Offline NVRTC 13.0.88 | NVIDIA device binaries compiled for sm_75, sm_80, sm_90 and sm_120. |
+| Linux cross-build | Clang compiled 35 translation units with CUDA 13.0.88, targeting sm_75. LLD linked the CLI and all three CUDA test executables. The binaries were inspected without execution. |
+| Notebook | Both notebooks passed format and syntax checks. The prepared notebook ran locally in CPU mode with a simulated upload, Git Bash and temporary paths. A wrong digest and incomplete exports were detected. |
+| Regression and manual commands | The M05 CPU executable reproduced the saved M04 Colab results for both PGM files, the seeded matrix, trial, manifests, clean control and fidelity. The manual CPU instructions passed in a fresh build. The manual GPU cell passed syntax checks. Eight optimized CLI forms parsed before CPU-only rejection. |
+
+The local Windows toolchain lacks the MSVC host compiler required by
+NVCC and an accessible NVIDIA GPU. The following run supplied the hardware evidence.
+
+### M05 Colab validation
+
+On 17 December 2026, [Colab](colab_workflow.md#validate-m05-on-colab) run
+`20261217T114435Z_a585d141af5d_bq1v2yxq` used the [source ZIP](#m05-local-validation)
+above. All 68 files matched the workspace before the section 11c parser fix.
+The original diagnostics ZIP has SHA-256
+`f6dc18cd1efd31dac839ceed23dcdbc61b967efc6989aee14e9cb73151b42d07`.
+All 45 entries passed CRC checks. The build paths, JUnit reports, agreement
+record and export refer to the same run. The export listed no missing files.
+
+Both Release builds used Ubuntu 24.04.5 LTS, GCC 13.3.0 and CMake/CTest
+3.31.10. The CUDA build used NVCC 13.0.88 with native architecture selection
+on one Tesla T4 (compute capability 7.5, 15,360 MiB, driver 580.82.07).
+
+| Check | Result |
+| --- | --- |
+| CTest | 16/16 CPU and 3/3 CUDA passed without skips. The CUDA suite ran discovery, naive agreement and [optimized agreement](../tests/integration/optimized.cpp). |
+| Three backends | All ten GPU execution records passed the serial comparison. The five sets of reports matched exactly after excluding the backend name. |
+| Seeded matrix | The 37 × 11 uniform matrix with seed 42 yielded 407 pixels, 99 RS groups and 11 excluded pixels. The RS root of 0.5 gave `singular_denominator` and a null rate. Independent recalculation reproduced the histogram, pair scores, chi-square and RS results for this matrix and both PGM files. |
+| Launch controls | The 8 × 4 block used a 3 × 3 histogram grid, 4,112 shared bytes per block, 18,432 bytes of partials, a 256-bin merge and a 1 × 3 RS grid. Both backends honored the manual 3 × 33 launch on the reference PGM and skipped RS on the tiny image. |
+| Trial and fidelity | The optimized run used two streams with asynchronous pinned transfers. The seed-42 trial reproduced experiment `2637aeaf7265bf9e`, BER 0, MSE 0.5 and PSNR 51.1411035653 dB. The CPU clean control had zero distortion. |
+
+Section 11c profiled a **separate default single-stream launch** on the
+same matrix. The original notebook expected bare function names. It saved
+`unavailable` in `occupancy.json` because both CSV names included argument
+lists. The raw `sm__warps_active.avg.pct_of_peak_sustained_active` column
+in `ncu.log` contains both measurements in percent.
+
+| Kernel | Threads per block | Grid blocks | Resource ceiling | Achieved occupancy |
+| --- | ---: | ---: | ---: | ---: |
+| `shared_histogram` | 256 | 2 | 100% | 24.89% |
+| `rs` | 256 | 1 | 100% | 23.05% |
+
+The temporary profiler execution record was absent from the export.
+The ceiling uses the [launch calculation](../src/execution/launch.cpp)
+with the logged minimum of the block, register, shared-memory and warp
+limits. Both launches allow four resident blocks per SM, each with eight
+warps, out of 32 possible warps. The grids contained only two blocks and
+one block respectively. These measurements apply only to those launches.
+
+The corrected notebook parser passed local replay against the archived CSV.
+The original ZIP remains unchanged. Compute Sanitizer was disabled.
+Actual copy/compute overlap, speedup and physical multi-GPU operation
+remain unverified.
+
 ## Boundaries for future implementation
 
 - `ApplicationController` validates requests and delegates to `FixtureService`,
@@ -450,7 +539,7 @@ speedup and multi-GPU scaling remain unmeasured. See the
   Keep the same host interpretation across future backends.
 - The `make_backend` factory selects `CpuSerialBackend` or the conditional
   single-device `CudaBackend`. M04 uses private per-operation RAII buffers.
-  Reuse, optimized variants and CPU threading belong to later milestones.
+  M05 adds an optimized variant with optional reuse. CPU threading is planned.
 - Multi-GPU execution composes workers and per-device backends. Scheduling
   must leave the numerical method unchanged. `ResultComparator` checks the CPU
   reference before the runner records a comparison in `BenchmarkReport`.

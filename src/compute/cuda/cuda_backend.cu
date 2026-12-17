@@ -2,7 +2,7 @@
 #include "../trial_map.hpp"
 
 #include <cuda_runtime.h>
-#include "kernels/naive.cuh"
+#include "optimized_pipeline.cuh"
 
 #include <algorithm>
 #include <iomanip>
@@ -19,11 +19,8 @@ using domain::Image;
 using naive::Count;
 using naive::Pixel;
 
-void check(cudaError_t code, const char* action) {
-    if (code != cudaSuccess) {
-        throw std::runtime_error(std::string(action) + ": " + cudaGetErrorString(code));
-    }
-}
+using gpu::check;
+using gpu::dimensions;
 
 DeviceRun discover(int ordinal) {
     DeviceRun result;
@@ -56,6 +53,8 @@ DeviceRun discover(int ordinal) {
     d.threads_per_sm = static_cast<unsigned>(p.maxThreadsPerMultiProcessor);
     d.warp_size = static_cast<unsigned>(p.warpSize);
     d.shared_bytes = p.sharedMemPerBlock;
+    d.copy_engines = static_cast<unsigned>(p.asyncEngineCount);
+    d.optin_shared_bytes = p.sharedMemPerBlockOptin;
     return result;
 }
 
@@ -90,7 +89,6 @@ private:
     std::size_t bytes_;
 };
 
-dim3 dimensions(Shape s) { return dim3(s.x, s.y, s.z); }
 naive::Domain work(const Launch& plan) { return {plan.columns, plan.rows, plan.spatial}; }
 
 void completed(Kernel kernel) {
@@ -107,9 +105,9 @@ std::size_t valid_pixels(const Image& image) {
 class CudaBackend final : public IComputeBackend {
 public:
     explicit CudaBackend(const ExecutionConfig& config)
-        : config_(config), run_(discover(config.device)) {}
+        : config_(config), run_(discover(config.device)), workspace_(config.device) {}
 
-    std::string_view name() const noexcept override { return "cuda-naive"; }
+    std::string_view name() const noexcept override { return config_.backend; }
     const DeviceRun* device_run() const noexcept override { return &run_; }
 
     domain::RawAnalysis analyze_raw(const Image& image) override;
@@ -118,9 +116,17 @@ public:
                                        domain::FixtureConfig config) override;
 
 private:
+    bool optimized() const { return config_.backend == "cuda-optimized"; }
+
     void start() {
+        started_ = gpu::Clock::now();
+        run_.timings = {};
         check(cudaSetDevice(run_.ordinal), "select owning device");
         run_.launches.clear();
+    }
+
+    void finish() {
+        run_.timings.compute_path_ms = gpu::elapsed(started_);
     }
 
     void budget(std::uint64_t bytes) {
@@ -137,78 +143,103 @@ private:
 
     template<class Function>
     Launch plan(Kernel k, Function fn, const Image& image) {
-        cudaFuncAttributes attrs{};
-        check(cudaFuncGetAttributes(&attrs, fn), execution::name(k));
-        const KernelLimits limits{unsigned(attrs.maxThreadsPerBlock), unsigned(attrs.numRegs),
-                                  attrs.sharedSizeBytes, unsigned(attrs.maxDynamicSharedSizeBytes)};
-        auto launch = resolve(config_, k, image.width(), image.height(), run_.limits, limits,
-            [fn](unsigned threads) {
-                int blocks{};
-                check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, fn, int(threads), 0),
-                      "cudaOccupancyMaxActiveBlocksPerMultiprocessor");
-                return static_cast<unsigned>(blocks);
-            });
-        run_.launches.push_back(launch);
-        return launch;
+        return gpu::plan(config_, run_, k, fn, image.width(), image.height(), 1);
     }
 
     ExecutionConfig config_;
     DeviceRun run_;
+    gpu::Workspace workspace_;
+    gpu::Clock::time_point started_;
 };
 
 domain::RawAnalysis CudaBackend::analyze_raw(const Image& image) {
     const auto n = valid_pixels(image);
     start();
-    // Resolve both requests before any kernel can run.
-    const auto hist = plan(Kernel::histogram, naive::histogram, image);
-    const auto groups = plan(Kernel::rs, naive::rs, image);
     constexpr std::size_t bins = 256;
-    constexpr std::size_t length = bins + 4 * 3;
-    budget(checked_sum(n, length * sizeof(Count), "analysis allocation"));
+    std::array<Count, bins + 4 * 3> values{};
+    if (optimized()) {
+        values = gpu::execute({Operation::analyze, image.width(), image.height(), image.pixels().data()},
+                              config_, run_, workspace_);
+    } else {
+        const auto hist = plan(Kernel::histogram, naive::histogram, image);
+        const auto groups = plan(Kernel::rs, naive::rs, image);
+        budget(checked_sum(n, values.size() * sizeof(Count), "analysis allocation"));
 
-    Buffer<Pixel> pixels(n);
-    Buffer<Count> counters(length);
-    pixels.upload(image.pixels().data());
-    counters.clear();
-    naive::histogram<<<dimensions(hist.grid), dimensions(hist.block)>>>(
-        work(hist), pixels.get(), counters.get());
-    completed(hist.kernel);
-    if (groups.work_items) {
-        naive::rs<<<dimensions(groups.grid), dimensions(groups.block)>>>(
-            work(groups), pixels.get(), image.width(), counters.get() + bins);
-        completed(groups.kernel);
+        gpu::Events events;
+        events.create();
+        const auto allocated = gpu::Clock::now();
+        Buffer<Pixel> pixels(n);
+        Buffer<Count> counters(values.size());
+        run_.timings.allocation_ms = gpu::elapsed(allocated);
+        events.mark(gpu::upload_begin);
+        pixels.upload(image.pixels().data());
+        events.mark(gpu::upload_end);
+        counters.clear();
+        events.mark(gpu::kernels_begin);
+        naive::histogram<<<dimensions(hist.grid), dimensions(hist.block)>>>(
+            work(hist), pixels.get(), counters.get());
+        if (!groups.work_items) events.mark(gpu::kernels_end);
+        completed(hist.kernel);
+        if (groups.work_items) {
+            naive::rs<<<dimensions(groups.grid), dimensions(groups.block)>>>(
+                work(groups), pixels.get(), image.width(), counters.get() + bins);
+            events.mark(gpu::kernels_end);
+            completed(groups.kernel);
+        }
+        events.mark(gpu::download_begin);
+        counters.download(values.data());
+        events.mark(gpu::download_end);
+        events.collect(run_.timings);
+        counters.release();
+        pixels.release();
     }
-    Count values[length]{};
-    counters.download(values);
-    counters.release();
-    pixels.release();
 
     domain::RawAnalysis raw;
-    std::copy_n(values, bins, raw.histogram.begin());
+    std::copy_n(values.data(), bins, raw.histogram.begin());
     const auto triple = [&](unsigned offset) {
-        const auto* v = values + bins + offset;
+        const auto* v = values.data() + bins + offset;
         return domain::RsTally{v[0], v[1], v[2]};
     };
-    raw.rs = {groups.work_items, triple(0), triple(3), triple(6), triple(9)};
+    finish();
+    raw.rs = {(image.width() / 4) * image.height(), triple(0), triple(3), triple(6), triple(9)};
     return raw;
 }
 
 Image CudaBackend::generate_fixture(const Image& cover, domain::FixtureConfig config) {
     const auto n = valid_pixels(cover);
     start();
+    if (optimized()) {
+        auto bits = trial_map(cover, config);
+        gpu::execute({Operation::generate, cover.width(), cover.height(), cover.pixels().data(), bits.data()},
+                     config_, run_, workspace_);
+        finish();
+        return Image(cover.width(), cover.height(), std::move(bits));
+    }
     const auto launch = plan(Kernel::fixture, naive::fixture, cover);
     budget(checked_product(n, 3, "trial allocation"));
     auto bits = trial_map(cover, config);
+    gpu::Events events;
+    events.create();
+    const auto allocated = gpu::Clock::now();
     Buffer<Pixel> input(n), decisions(n), output(n);
+    run_.timings.allocation_ms = gpu::elapsed(allocated);
+    events.mark(gpu::upload_begin);
     input.upload(cover.pixels().data());
     decisions.upload(bits.data());
+    events.mark(gpu::upload_end);
+    events.mark(gpu::kernels_begin);
     naive::fixture<<<dimensions(launch.grid), dimensions(launch.block)>>>(
         work(launch), input.get(), decisions.get(), output.get());
+    events.mark(gpu::kernels_end);
     completed(launch.kernel);
+    events.mark(gpu::download_begin);
     output.download(bits.data());
+    events.mark(gpu::download_end);
+    events.collect(run_.timings);
     output.release();
     decisions.release();
     input.release();
+    finish();
     return Image(cover.width(), cover.height(), std::move(bits));
 }
 
@@ -219,25 +250,46 @@ domain::RawFidelity CudaBackend::verify_fixture(const Image& cover, const Image&
         throw std::invalid_argument("incompatible image dimensions");
     }
     start();
+    domain::checked_fidelity_size(cover.width(), cover.height());
+    if (optimized()) {
+        auto bits = trial_map(cover, config);
+        const auto v = gpu::execute({Operation::verify, cover.width(), cover.height(),
+                                    cover.pixels().data(), bits.data(), test.pixels().data()},
+                                   config_, run_, workspace_);
+        finish();
+        return {v[0], v[1], v[2], v[3], static_cast<unsigned>(v[4])};
+    }
     const auto launch = plan(Kernel::fidelity, naive::fidelity, cover);
     budget(checked_sum(checked_product(n, 3, "verification inputs"), sizeof(naive::Fidelity),
                        "verification allocation"));
     const auto bits = trial_map(cover, config);
+    gpu::Events events;
+    events.create();
+    const auto allocated = gpu::Clock::now();
     Buffer<Pixel> input(n), decisions(n), observed(n);
     Buffer<naive::Fidelity> counts(1);
+    run_.timings.allocation_ms = gpu::elapsed(allocated);
+    events.mark(gpu::upload_begin);
     input.upload(cover.pixels().data());
     decisions.upload(bits.data());
     observed.upload(test.pixels().data());
+    events.mark(gpu::upload_end);
     counts.clear();
+    events.mark(gpu::kernels_begin);
     naive::fidelity<<<dimensions(launch.grid), dimensions(launch.block)>>>(
         work(launch), input.get(), decisions.get(), observed.get(), counts.get());
+    events.mark(gpu::kernels_end);
     completed(launch.kernel);
     naive::Fidelity raw{};
+    events.mark(gpu::download_begin);
     counts.download(&raw);
+    events.mark(gpu::download_end);
+    events.collect(run_.timings);
     counts.release();
     observed.release();
     decisions.release();
     input.release();
+    finish();
     return {raw.bit_errors, raw.unexpected, raw.changed, raw.squared_error, raw.maximum};
 }
 

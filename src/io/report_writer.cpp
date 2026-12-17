@@ -173,12 +173,41 @@ void device_json(std::ostream& out, const execution::DeviceRun& d) {
     shape(out, d.limits.grid);
     out << ",\"max_threads_per_block\":" << d.limits.threads_per_block
         << ",\"max_threads_per_sm\":" << d.limits.threads_per_sm
+        << ",\"copy_engines\":" << d.limits.copy_engines
         << ",\"shared_bytes_per_block\":" << d.limits.shared_bytes
+        << ",\"optin_shared_bytes_per_block\":" << d.limits.optin_shared_bytes
         << ",\"total_bytes\":" << d.total_memory << ",\"free_bytes_before_allocation\":" << d.free_memory
         << ",\"allocation_bytes\":" << d.allocation_bytes << '}';
 }
 
-void launch_json(std::ostream& out, const execution::Launch& p) {
+void tuning_json(std::ostream& out, const execution::Launch& p) {
+    using namespace execution;
+    const auto& t = p.tuning;
+    out << ",\"instances\":" << p.instances
+        << ",\"traversal\":\"" << (t.tile_width ? "tiled" : "stride") << '"';
+    if (t.tile_width) {
+        out << ",\"tile_width\":" << t.tile_width << ",\"tile_height\":" << t.tile_height
+            << ",\"tile_area\":" << std::uint64_t{t.tile_width} * t.tile_height;
+    } else {
+        out << ",\"elements_per_thread\":" << t.elements;
+    }
+    out << ",\"aggregation\":\"" << name(t.aggregation)
+        << "\",\"reduction\":\"" << name(t.reduction)
+        << "\",\"required_shared_bytes\":" << p.required_bytes
+        << ",\"partial_bytes\":" << p.partial_bytes;
+    if (p.kernel == Kernel::histogram) {
+        const bool shared = t.aggregation == Aggregation::block || t.aggregation == Aggregation::partial;
+        out << ",\"memory_strategy\":\"" << (shared ? "shared" : "global") << '"';
+        if (shared) {
+            out << ",\"partial_histograms\":" << t.replicas << ",\"padding\":" << t.padding;
+        }
+    }
+    if (t.reduction == Reduction::shuffle || t.aggregation == Aggregation::warp) {
+        out << ",\"subgroup_size\":" << t.subgroup;
+    }
+}
+
+void launch_json(std::ostream& out, const execution::Launch& p, bool optimized) {
     out << "{\"kernel\":\"" << execution::name(p.kernel) << "\",\"status\":\""
         << (p.work_items ? "completed" : "no_work") << "\",\"geometry\":\""
         << (p.spatial ? "2d" : "1d") << "\",\"grid_mode\":\"" << execution::name(p.mode)
@@ -200,7 +229,8 @@ void launch_json(std::ostream& out, const execution::Launch& p) {
         << ",\"registers_per_thread\":" << p.limits.registers_per_thread
         << ",\"static_shared_bytes\":" << p.limits.static_shared_bytes
         << ",\"max_dynamic_shared_bytes\":" << p.limits.max_dynamic_bytes
-        << ",\"dynamic_shared_bytes\":0,\"max_resident_warps_per_sm\":" << p.max_warps_per_sm
+        << ",\"dynamic_shared_bytes\":" << p.dynamic_bytes
+        << ",\"max_resident_warps_per_sm\":" << p.max_warps_per_sm
         << ",\"theoretical_active_blocks_per_sm\":";
     if (p.work_items) out << p.active_blocks_per_sm;
     else out << "null";
@@ -210,6 +240,7 @@ void launch_json(std::ostream& out, const execution::Launch& p) {
     out << ",\"theoretical_occupancy\":";
     if (p.work_items) out << p.theoretical_occupancy;
     else out << "null";
+    if (optimized) tuning_json(out, p);
     out << ",\"achieved_occupancy\":null,\"achieved_occupancy_status\":\""
         << (p.work_items ? "not_profiled" : "no_work") << "\"}";
 }
@@ -248,12 +279,33 @@ std::string ReportWriter::render(const ExecutionReport& r) {
         << (r.device ? "passed" : "reference") << "\"},\"effective\":{\"backend\":";
     quote(out, r.backend);
     out << ",\"device\":";
+    const bool optimized = r.backend == "cuda-optimized";
     if (r.device) {
-        device_json(out, *r.device);
-        out << ",\"policy\":\"naive.v1\",\"aggregation\":\""
-            << (r.command == "generate" ? "none" : "global-atomics") << "\","
-               "\"transfer\":\"synchronous\",\"host_memory\":\"pageable\","
-               "\"streams\":1,\"buffer_reuse\":false";
+        const auto& d = *r.device;
+        device_json(out, d);
+        const auto& m = d.memory;
+        if (optimized) {
+            out << ",\"policy\":\"optimized.v1\",\"aggregation\":\"per-kernel\""
+                << ",\"chunks\":" << d.chunks << ",\"chunk_rows_limit\":";
+            if (m.chunk_rows) out << m.chunk_rows;
+            else out << "null";
+            out << ",\"reused_slots\":" << d.reused_slots
+                << ",\"reserved_device_bytes\":" << d.reserved_bytes
+                << ",\"pinned_staging_bytes\":" << d.staging_bytes
+                << ",\"overlap_requested\":" << m.overlap << ",\"overlap_observed\":null";
+        } else {
+            out << ",\"policy\":\"naive.v1\",\"aggregation\":\""
+                << (r.command == "generate" ? "none" : "global-atomics") << '"';
+        }
+        out << ",\"transfer\":\"" << (m.asynchronous ? "asynchronous" : "synchronous")
+            << "\",\"host_memory\":\"" << (m.pinned ? "pinned" : "pageable")
+            << "\",\"streams\":" << m.streams << ",\"buffer_reuse\":" << m.reuse;
+        const auto& times = d.timings;
+        out << ",\"timing_ms\":{\"compute_path_wall\":" << times.compute_path_ms
+            << ",\"allocation_wall\":" << times.allocation_ms
+            << ",\"h2d_event_sum\":" << times.upload_ms
+            << ",\"kernel_event_sum\":" << times.kernels_ms
+            << ",\"d2h_event_sum\":" << times.download_ms << '}';
     } else {
         out << "null";
     }
@@ -261,7 +313,7 @@ std::string ReportWriter::render(const ExecutionReport& r) {
     if (r.device) {
         for (std::size_t i = 0; i < r.device->launches.size(); ++i) {
             if (i) out << ',';
-            launch_json(out, r.device->launches[i]);
+            launch_json(out, r.device->launches[i], optimized);
         }
     }
     out << "]}}\n";

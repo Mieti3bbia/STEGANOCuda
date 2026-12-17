@@ -16,7 +16,7 @@ Use `git status --short --branch` and `git rev-parse HEAD` to identify a clean
 revision that is available on the selected remote branch. A local SHA cannot
 identify uncommitted changes. The [validated M03 snapshot](algorithm_traceability.md#m03-colab-validation)
 includes `generate` and `verify`. Select a revision containing those commands
-or use the matching source archive. For the new kernels follow the [M04 validation steps](#validate-m04-on-colab).
+or use the matching source archive. For the new kernels follow the [M05 validation steps](#validate-m05-on-colab).
 The [planned Colab checks](#planned-colab-acceptance) describe future work.
 
 ## 2. Connect and configure
@@ -89,31 +89,40 @@ and its matching notebook. M03 provides CPU analysis and CUDA discovery.
 
 ## Validate M04 on Colab
 
-The M04 source snapshot is based on M03 commit
-`ed8dd494a53236a9e7e870e935b30540a68672da`. The uncommitted changes
-include the new kernels. The base commit alone cannot reproduce M04.
-The [validated run](algorithm_traceability.md#m04-colab-validation)
-records the source and diagnostics digests separately.
+For historical M04 runs use the [validated M04 snapshot](algorithm_traceability.md#m04-colab-validation)
+and its matching notebook, or the M04 commit
+`8f900cf41cfcb15580746b54c866146c1d72e840`. That suite expects
+15 CPU and two CUDA tests. Use the same build scripts with the M04 source.
+
+## Validate M05 on Colab
+
+The [validated M05 snapshot](algorithm_traceability.md#m05-colab-validation)
+is based on the M04 commit above. Use its recorded source ZIP to reproduce
+the compiled code. Section 11c in the updated notebook accepts the kernel
+signatures recorded by Nsight Compute in that run. The notebook inside
+the original ZIP predates this parser fix.
 
 ### Prepared notebook
 
-1. Open `build/SteganoCUDA-M04-Validate.ipynb` in a fresh GPU runtime.
+1. Open `build/SteganoCUDA-M05-Validate.ipynb` in a fresh GPU runtime.
    Keep `MODE = "cuda"` and `DOWNLOAD = True` for the acceptance run.
 2. Run all cells in order. Select the local
-   `build/SteganoCUDA-M04-<sha256>.zip`. The first cell checks its digest
+   `build/SteganoCUDA-M05-<sha256>.zip`. The first cell checks its digest
    before extraction. No GitHub access or push is required.
-3. Section 10 must pass 15 CPU tests and both CUDA tests without a skip.
-   Sections 11a and 11b compare CPU and CUDA. Look for
-   `M04 CUDA histogram, RS, fixture and fidelity verified against CPU.`
+3. Section 10 must pass 16 CPU tests and three CUDA tests without a skip.
+   Leave `MATRIX_BACKEND = "cuda-optimized"` and run all of section 11.
+   Look for
+   `M05 optimized CUDA verified against serial CPU and naive CUDA.`
 4. Save the ZIP downloaded in section 13. Inspect `export.json` for
    `complete = true`, an empty missing list and `gpu_validation = passed`.
-   A partial export remains useful for diagnosis.
+   A partial export remains useful for diagnosis. Section 11c records
+   profiler availability even when no performance counters are accessible.
 5. For a CPU-only check set `MODE = "cpu"` before running the notebook.
    GPU validation then remains unverified.
 
 Each execution of section 07 creates a fresh run ID. If old cell output
 is still visible, use the build and test logs inside the downloaded ZIP.
-Match their directory names to `metadata.json`, `m04-agreement.json` and
+Match their directory names to `metadata.json`, `m05-agreement.json` and
 `export.json` before combining results. A browser suffix such as `(1)`
 on the ZIP filename does not change the recorded run ID.
 
@@ -121,7 +130,7 @@ on the ZIP filename does not change the recorded run ID.
 
 For manual validation without the prepared notebook, use these cells.
 In a new Colab notebook, run this Python cell and select the locally prepared
-`build/SteganoCUDA-M04-<sha256>.zip`. Check the 64-character digest against
+`build/SteganoCUDA-M05-<sha256>.zip`. Check the 64-character digest against
 the original local filename. Only use an archive you trust. Its source ID is
 the archive digest and its original dirty status is true.
 
@@ -132,9 +141,9 @@ import hashlib, io, os, tempfile, zipfile
 
 ((filename, payload),) = files.upload().items()
 digest = hashlib.sha256(payload).hexdigest()
-if not filename.startswith(f"SteganoCUDA-M04-{digest}"):
+if not filename.startswith(f"SteganoCUDA-M05-{digest}"):
     raise ValueError("Check the archive name and SHA-256.")
-root = Path(tempfile.mkdtemp(prefix="m04-", dir="/content"))
+root = Path(tempfile.mkdtemp(prefix="m05-", dir="/content"))
 with zipfile.ZipFile(io.BytesIO(payload)) as archive:
     archive.extractall(root)
 os.environ["STEGANO_ROOT"] = str(root)
@@ -142,14 +151,14 @@ os.environ["STEGANO_SNAPSHOT"] = digest
 print(root, digest)
 ```
 
-For an existing verified M04 Git checkout, skip the upload and set
+For an existing verified M05 Git checkout, skip the upload and set
 `os.environ["STEGANO_ROOT"]` to its absolute path in a Python cell after
 importing `os`. Remove any stale `STEGANO_SNAPSHOT` environment variable.
 
 ### Independent CPU checks
 
 Run the following cell. Every build gets a fresh directory. On a Git
-checkout, check the printed SHA against the intended M04 commit. For an
+checkout, check the printed SHA against the intended M05 commit. For an
 uploaded snapshot the cell prints its digest and original dirty status.
 
 ```bash
@@ -162,8 +171,8 @@ if [[ -d .git ]]; then
 else
     echo "Snapshot SHA-256 ${STEGANO_SNAPSHOT:?missing digest} (dirty=true)"
 fi
-test -f src/compute/cuda/kernels/naive.cuh
-run=$(mktemp -d /content/m04-run-XXXXXXXX)
+test -f src/compute/cuda/kernels/optimized.cuh
+run=$(mktemp -d /content/m05-run-XXXXXXXX)
 echo "Validation directory $run"
 bash scripts/check_environment.sh
 bash scripts/build.sh --cpu --release --build-dir "$run/cpu"
@@ -194,7 +203,7 @@ cmp "$cover" "$run/control.pgm"
     --format json
 ```
 
-Expect 15 CPU passes. The CLI tests parse JSON and verify error handling.
+Expect 16 CPU passes. The CLI tests parse JSON and verify error handling.
 The 5 × 6 image gives Q = 10.8, χ² = 5.4, df = 1, an upper tail near
 0.02013675155 and an RS rate near 0.38196601125 bits/pixel. The tiny image
 must have null estimates with `insufficient_categories` and
@@ -216,10 +225,10 @@ check even if CTest itself exits successfully.
 ```bash
 %%bash
 set -euo pipefail
-cd "${STEGANO_ROOT:?select the M04 source first}"
+cd "${STEGANO_ROOT:?select the M05 source first}"
 nvcc --version
 nvidia-smi -L
-run=$(mktemp -d /content/m04-cuda-XXXXXXXX)
+run=$(mktemp -d /content/m05-cuda-XXXXXXXX)
 echo "CUDA validation directory $run"
 bash scripts/build.sh --cuda --release --cuda-architectures native --build-dir "$run/cuda"
 bash scripts/run_tests.sh --cuda --release --build-dir "$run/cuda" --junit "$run/ctest-cuda.xml"
@@ -227,7 +236,7 @@ python3 - "$run/ctest-cuda.xml" <<'PY'
 import sys
 from xml.etree import ElementTree
 cases = ElementTree.parse(sys.argv[1]).getroot().findall("testcase")
-if ({c.get("name") for c in cases} != {"build.cuda", "cuda.agreement"} or
+if ({c.get("name") for c in cases} != {"build.cuda", "cuda.agreement", "cuda.optimized"} or
         any(c.get("status") != "run" or c.find("skipped") is not None for c in cases)):
     raise SystemExit("Missing or skipped CUDA tests. Hardware validation is incomplete.")
 PY
@@ -237,23 +246,44 @@ matrix=(--synthetic uniform --width 37 --height 11 --seed 42)
 "$cli" analyze "${matrix[@]}" --backend cuda-naive --device 0 --geometry 2d \
     --block-dim 8,4 --grid-mode auto --output "$run/gpu.json" \
     --execution-output "$run/execution.json"
-python3 -m json.tool "$run/execution.json"
+"$cli" analyze "${matrix[@]}" --backend cuda-optimized --geometry 2d \
+    --block-dim 8,4 --elements-per-thread 2 --aggregation-strategy partial \
+    --partial-histograms 2 --padding 1 --reduction-strategy shuffle \
+    --output "$run/optimized.json" --execution-output "$run/optimized-launch.json"
+python3 - "$run" <<'PY'
+import json, sys
+from pathlib import Path
+run = Path(sys.argv[1])
+cpu, naive, opt = [json.loads((run / f"{n}.json").read_text()) for n in ("cpu", "gpu", "optimized")]
+if [r.pop("backend") for r in (cpu, naive, opt)] != ["cpu-serial", "cuda-naive", "cuda-optimized"]:
+    raise SystemExit("Unexpected backend")
+if cpu != naive or cpu != opt:
+    raise SystemExit("Report mismatch")
+plans = json.loads((run / "optimized-launch.json").read_text())["effective"]["kernels"]
+print([(p["kernel"], p["grid_dim"], p["dynamic_shared_bytes"]) for p in plans])
+PY
 cover=tests/fixtures/tiny.pgm
-for backend in cpu cuda-naive; do
+for backend in cpu cuda-naive cuda-optimized; do
     "$cli" generate --backend "$backend" --input "$cover" --rate 0.5 --seed 42 \
         --output "$run/$backend.pgm" --manifest "$run/$backend-manifest.json"
 done
 cmp "$run/cpu.pgm" "$run/cuda-naive.pgm"
 cmp "$run/cpu-manifest.json" "$run/cuda-naive-manifest.json"
+cmp "$run/cpu.pgm" "$run/cuda-optimized.pgm"
+cmp "$run/cpu-manifest.json" "$run/cuda-optimized-manifest.json"
+"$cli" verify --backend cuda-optimized --cover "$cover" --input "$run/cuda-optimized.pgm" \
+    --manifest "$run/cuda-optimized-manifest.json" --reduction-strategy shared \
+    --host-memory pinned --transfer-strategy async --streams 2
 "$cli" verify --backend cuda-naive --cover "$cover" --input "$run/cuda-naive.pgm" \
     --manifest "$run/cuda-naive-manifest.json" --warps-per-block 4 --num-blocks 1
 ```
 
-With the default matrix, expect grids 5 × 3 and 2 × 3 for histogram
-and RS. Expect 407 histogram samples, 99 complete RS groups and 11 ignored
+With the default matrix, expect naive grids 5 × 3 and 2 × 3 for histogram
+and RS. With two elements per thread expect optimized grids 3 × 3 and
+1 × 3 and a separate 256-bin merge. Expect 407 histogram samples, 99 complete RS groups and 11 ignored
 pixels. The GPU commands also compare their raw results to the serial CPU
 internally. The optional CLI memory check is
-`compute-sanitizer --tool memcheck --error-exitcode 1 "$run/cuda/test_backend_agreement" tests/fixtures`
+`compute-sanitizer --tool memcheck --error-exitcode 1 "$run/cuda/test_optimized" tests/fixtures`
 within that same Bash cell when the tool is available.
 
 ### Project notebook and optional CUDA discovery
@@ -261,10 +291,12 @@ within that same Bash cell when the tool is available.
 For the full export workflow use the updated project notebook. After uploading
 the snapshot in that same runtime, set `CHECKOUT = root`, `SOURCE = "snapshot"`,
 `SNAPSHOT_SHA256 = digest`, `SNAPSHOT_DIRTY = True`, `COMMIT_SHA = ""` and
-`MODE = "cuda"` in section 01. Alternatively use a clean pinned M04 checkout.
+`MODE = "cuda"` in section 01. Alternatively use a clean pinned M05 checkout.
 Sections 10–11 validate both numerical and inconclusive results automatically.
 Section 11a exposes matrix, backend, device and launch choices. Section 11b
-runs fixed CUDA cases and optional Compute Sanitizer memcheck. Device 0
+runs fixed CUDA cases. `RUN_SANITIZER = True` requests memcheck, synccheck
+and racecheck. Section 11c optionally uses Nsight Compute on a separate
+default optimized run of the same matrix. Device 0
 is used for the CTest suite. The interactive examples use `DEVICE`.
 
 Sections 08–10 use the same scripts as a Linux terminal. The commands below
@@ -302,9 +334,9 @@ fails, and failures from CMake and CTest propagate to the calling cell.
 The CPU suite runs `build.cpu`, `domain.image`, `io.pgm`, `cli.pgm`,
 `analysis.histogram`, `analysis.pair_score`, `analysis.rs`, `cli.analyze`,
 `experiment.fixture`, `experiment.fidelity`, `io.fixture`, `cli.fixture`,
-`execution.launch`, `execution.matrix` and `cli.execution`.
+`execution.launch`, `execution.matrix`, `execution.optimization` and `cli.execution`.
 The CUDA suite includes device discovery (`build.cuda`) and numerical
-agreement (`cuda.agreement`). Both must actually run for GPU acceptance.
+agreement (`cuda.agreement` and `cuda.optimized`). All three must run for GPU acceptance.
 
 Section 11 runs the compiled CPU CLI on the 3 × 2 binary PGM in
 `tests/fixtures/`. Check for `pixels=6` and a byte-for-byte match. The
@@ -328,10 +360,11 @@ test logs, JUnit reports, `info.log`, `copy.log`, `analysis.txt`,
 to the run directory.
 M04 adds CPU matrix results, an execution record and `export.json`.
 The full GPU workflow adds the CUDA build and test logs, JUnit XML, five
-GPU reports with five execution records and `m04-agreement.json`.
+reports with execution records for each CUDA backend, `m05-agreement.json`
+and `occupancy.json`.
 Section 07 creates a new run directory every time it executes. Expect
-19 files in CPU mode or 33 for the full default GPU run before optional
-sanitizer logs. Check that the run ID in the ZIP name matches
+19 files in CPU mode or 44 for the full default GPU run before optional
+profiler and sanitizer logs. Check that the run ID in the ZIP name matches
 the metadata, build path and CTest log. If a directory is incomplete, keep
 its diagnostics and use the complete run or rerun sections 07–13 in order.
 Never combine evidence from different runs.
@@ -349,14 +382,14 @@ or another runtime's build cache.
 
 ## Planned Colab acceptance
 
-The M04 cells implement the single-device workflow. Later rows describe
+The M05 cells implement the single-device workflow. Later rows describe
 requirements for future revisions. Keep numerical work in the C++ and
 CUDA targets. Colab supplies settings to the same public CLI as a terminal.
 
 | Notebook section | First stage | Evidence required |
 | --- | --- | --- |
 | Hardware discovery | M04 | Record visible runtime IDs, physical identities where available, model, capabilities, driver, runtime, toolkit, compiler and actual compiled targets. Discover fresh values after a runtime change. |
-| Execution and backend | M04 | Select serial CPU or naive CUDA, one device and independent per-kernel geometry. Keep build mode and requested compute backend separate. |
+| Execution and backend | M04 | Select serial CPU, naive or optimized CUDA, one device and independent per-kernel geometry. Keep build mode and requested compute backend separate. |
 | Matrix workload | M04 | Choose a PGM or synthetic dimensions, distribution and applicable seed. Preserve the raster identity for the comparison. |
 | Single configuration | M04 | Print the exact command and record requested and effective values. A changed launch shape requires no rebuild. |
 | Numerical comparison | M04 | Run CPU and CUDA on identical inputs. Save exact integer comparisons, floating differences, statuses and negative cases. A skipped device test cannot count as a pass. |
@@ -365,9 +398,6 @@ CUDA targets. Colab supplies settings to the same public CLI as a terminal.
 | Sweeps and visualization | M07 | Offer an explicit small run and opt-in bounded sweeps. Plot only verified comparisons. Label units, timing boundaries, variability and unavailable combinations. |
 | Results and export | M04–M09 | Export logs, reports and configuration with a single run ID. Add raw measurements, CSV, JSON and plots as implemented. Detect incomplete exports and retain failure diagnostics. |
 
-For [M04 acceptance](milestones.md#m04-naive-cuda), use one GPU runtime
-and a verified M04 source. Run both Release build paths and their CTest
-suites from sections 08–10. Exercise the [launch cases](milestones.md#m04-cli-examples)
-and record comparisons on that host. Preserve a reason for unavailable
-hardware or profiler access. An M03 CPU run or a prior Tesla T4 discovery
-cannot establish M04 correctness on a new runtime.
+For [M05 acceptance](milestones.md#m05-acceptance-evidence), use one GPU
+runtime and the verified M05 source. Preserve the export for both builds
+with one run ID. M04 evidence covers the previous source only.

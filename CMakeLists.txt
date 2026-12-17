@@ -31,7 +31,8 @@ endif()
 add_library(stegano_domain STATIC src/domain/image.cpp src/domain/fixture.cpp src/domain/matrix.cpp)
 target_include_directories(stegano_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
-add_library(stegano_execution STATIC src/execution/config.cpp src/execution/launch.cpp)
+add_library(stegano_execution STATIC src/execution/config.cpp src/execution/launch.cpp
+                                    src/execution/optimization.cpp)
 target_include_directories(stegano_execution PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 add_library(stegano_io STATIC
@@ -110,7 +111,7 @@ if(BUILD_TESTING)
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixture_cli.cmake")
     set_tests_properties(io.fixture cli.fixture PROPERTIES LABELS "cpu")
 
-    foreach(unit IN ITEMS launch matrix)
+    foreach(unit IN ITEMS launch matrix optimization)
         add_executable(test_${unit} tests/unit/${unit}.cpp)
         target_link_libraries(test_${unit} PRIVATE stegano_analysis)
         add_test(NAME execution.${unit} COMMAND test_${unit})
@@ -134,5 +135,12 @@ if(BUILD_TESTING)
         add_test(NAME cuda.agreement COMMAND test_backend_agreement
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
         set_tests_properties(cuda.agreement PROPERTIES LABELS "cuda" SKIP_RETURN_CODE 77)
+
+        add_executable(test_optimized tests/integration/optimized.cpp)
+        target_include_directories(test_optimized PRIVATE tests/unit)
+        target_link_libraries(test_optimized PRIVATE stegano_analysis stegano_io CUDA::cudart)
+        add_test(NAME cuda.optimized COMMAND test_optimized
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+        set_tests_properties(cuda.optimized PROPERTIES LABELS "cuda" SKIP_RETURN_CODE 77)
     endif()
 endif()

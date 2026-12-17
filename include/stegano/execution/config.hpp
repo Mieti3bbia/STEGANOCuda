@@ -12,9 +12,11 @@
 
 namespace stegano::execution {
 
-enum class Kernel { histogram, rs, fixture, fidelity };
+enum class Kernel { histogram, rs, fixture, fidelity, merge };
 enum class Operation { analyze, generate, verify };
 enum class GridMode { automatic, manual, hybrid };
+enum class Aggregation { none, global, warp, block, partial };
+enum class Reduction { none, thread, shared, shuffle };
 using Options = std::map<std::string, std::string>;
 
 struct InvalidLaunch : std::invalid_argument {
@@ -23,6 +25,8 @@ struct InvalidLaunch : std::invalid_argument {
 
 const char* name(Kernel kernel);
 const char* name(GridMode mode);
+const char* name(Aggregation strategy);
+const char* name(Reduction strategy);
 
 struct Shape {
     std::uint32_t x{1}, y{1}, z{1};
@@ -45,11 +49,26 @@ struct KernelConfig {
     std::optional<GridChoice> grid;
 };
 
+struct Optimization {
+    Aggregation aggregation{};
+    Reduction reduction{};
+    unsigned elements{1}, tile_width{}, tile_height{};
+    unsigned replicas{1}, padding{}, subgroup{32};
+    std::uint64_t requested_bytes{}; // Zero requests the exact requirement.
+};
+
+struct MemoryConfig {
+    unsigned streams{1}, chunk_rows{};
+    bool pinned{}, asynchronous{}, reuse{}, overlap{};
+};
+
 struct ExecutionConfig {
     std::string backend{"cpu"};
     int device{};
     KernelConfig defaults;
-    std::array<KernelConfig, 4> overrides{};
+    std::array<KernelConfig, 5> overrides{};
+    std::array<Optimization, 5> tuning{};
+    MemoryConfig memory;
 };
 
 ExecutionConfig parse_config(const Options& options, Operation operation);
@@ -62,6 +81,8 @@ struct DeviceLimits {
     Shape block, grid;
     unsigned threads_per_block{}, threads_per_sm{}, warp_size{};
     std::uint64_t shared_bytes{};
+    unsigned copy_engines{};
+    std::uint64_t optin_shared_bytes{};
 };
 
 struct KernelLimits {
@@ -79,14 +100,31 @@ struct Launch {
     std::uint64_t threads_per_block{}, blocks{}, threads{}, warps_per_block{}, warps{};
     unsigned max_warps_per_sm{}, active_blocks_per_sm{}, active_warps_per_sm{};
     double lane_fill{}, theoretical_occupancy{};
+    Optimization tuning;
+    std::uint64_t required_bytes{}, dynamic_bytes{}, partial_bytes{}, instances{1};
 };
 
 // Device queries stay in the CUDA target. Tests can supply explicit limits
 // without linking the runtime or reporting a simulated hardware result.
 using Residency = std::function<unsigned(unsigned)>;
+using DynamicResidency = std::function<unsigned(unsigned, std::uint64_t)>;
+Launch resolve(const ExecutionConfig& config, Kernel kernel, std::uint64_t width,
+               std::uint64_t height, const DeviceLimits& device, KernelLimits limits,
+               const DynamicResidency& resident_blocks);
 Launch resolve(const ExecutionConfig& config, Kernel kernel, std::uint64_t width,
                std::uint64_t height, const DeviceLimits& device, KernelLimits limits,
                const Residency& resident_blocks);
+
+// Contiguous full-row chunks. Equal heights have identical launch plans.
+struct Bands {
+    std::uint64_t count{}, rows{}, long_count{}, short_rows{};
+    std::uint64_t height(std::uint64_t i) const { return i < long_count ? rows : short_rows; }
+};
+Bands partition(std::uint64_t height, const MemoryConfig& memory, unsigned copy_engines);
+
+struct Timings {
+    double allocation_ms{}, upload_ms{}, kernels_ms{}, download_ms{}, compute_path_ms{};
+};
 
 struct DeviceRun {
     int ordinal{}, visible_devices{}, major{}, minor{}, sm_count{}, driver{}, runtime{}, toolkit{};
@@ -94,6 +132,9 @@ struct DeviceRun {
     DeviceLimits limits;
     std::uint64_t total_memory{}, free_memory{}, allocation_bytes{};
     std::vector<Launch> launches;
+    MemoryConfig memory;
+    std::uint64_t chunks{}, reused_slots{}, staging_bytes{}, reserved_bytes{};
+    Timings timings;
 };
 
 } // namespace stegano::execution

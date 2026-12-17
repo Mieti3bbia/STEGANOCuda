@@ -1,9 +1,10 @@
 # Execution configuration architecture
 
-**M04 implementation and M05–M09 design.** Both builds support `cpu` and
-`cpu-serial`. The CUDA-enabled build also supports `cuda-naive` on a
-single device. The [Colab validation](algorithm_traceability.md#m04-colab-validation)
-passed on one Tesla T4. See the [milestone acceptance criteria](milestones.md) for
+**M04–M05 implementation and M06–M09 design.** Both builds support `cpu` and
+`cpu-serial`. The CUDA-enabled build supports `cuda-naive` and `cuda-optimized` on one device.
+Independent [M04](algorithm_traceability.md#m04-colab-validation) and
+[M05](algorithm_traceability.md#m05-colab-validation) runs passed on one Tesla T4 each.
+See the [milestone acceptance criteria](milestones.md) for
 which future controls belong to each backend.
 
 This addendum extends [the architecture](../Documents/SteganoCUDA_Implementation_Context.md)
@@ -69,7 +70,7 @@ flowchart LR
 | CUDA backend | Select the device before allocating a device-owned RAII workspace. Dispatch free kernels, check calls and launch errors, synchronize, check completion, copy results and release resources on the owning device. No silent CPU fallback. |
 | Application and reporting | Keep execution records alongside numerical results. Require raw agreement before accepting a score comparison. ReportWriter only serializes. Retain the M01–M03 command behavior and versioned report formats. Version any incompatible schema change. |
 
-Introduce memory policy fields with M05, device lists and scheduling with M06,
+M05 adds memory policies. Introduce device lists and scheduling with M06,
 benchmark configuration with M07 and CPU worker policies with M08. Nest related
 values where they are used. A batch composes single-device workers. A single
 launch never spans devices.
@@ -93,7 +94,7 @@ launch never spans devices.
    must identify the command, device and kernel where known, offending
    value, applicable limit or conflict, and a corrective action.
 
-M04 implements application defaults, global CLI arguments and per-kernel
+M04 and M05 implement application defaults, global CLI arguments and per-kernel
 CLI overrides. Device lists and configuration files remain future work.
 For example, in M07 a file with an RS block of `8,8` and a CLI global block of
 `16,8` gives both kernels `16,8`. Adding `--rs-block-dim 8,4` on that CLI
@@ -233,7 +234,104 @@ From M06 keep image count separate from the maximum in-flight batch size.
 Preserve input order and record a seed per generated image before scheduling.
 Batching and scheduling must not change any sample.
 
-## Controls planned after M04
+## M05 optimized execution
+
+Select `--backend cuda-optimized` for one GPU. Commands and geometry follow
+the [M04 contract](#m04-launch-contract). The [parser](../src/execution/optimization.cpp)
+applies a common option to compatible stages and lets a kernel prefix
+override it. A scoped option for the wrong stage, or an option used by
+no active stage, is an error. For example, on `analyze` the aggregation
+setting targets the histogram and the reduction setting targets RS.
+On `verify` the reduction setting targets fidelity. A fixture has no
+reduction. M04 and CPU backends reject M05 tuning flags.
+
+### Mapping and aggregation
+
+| Runtime option | Choices and constraints |
+| --- | --- |
+| `--traversal stride` | Default. `--elements-per-thread E` defaults to 1. One block covers a logical rectangle of width E times block X and height block Y per visit. Linear traversal flattens the work domain first. |
+| `--traversal tiled` | Supply both `--tile-width W` and `--tile-height H`. Implies 2D and conflicts with explicit 1D. Omit elements per thread for that stage. Each tile has W × H logical items before clipping. Width counts complete groups for RS. |
+| `--aggregation-strategy global` | Accumulate consecutive equal histogram samples in thread-local variables, then issue one global atomic per run. |
+| `--aggregation-strategy warp` | Combine participating lanes with equal bin and subgroup keys. The first matching lane atomically adds their population. |
+| `--aggregation-strategy block` | Default histogram. Clear block-private shared counters, accumulate locally, then atomically add each nonzero block total to global memory. |
+| `--aggregation-strategy partial` | Write one dense row of 256 totals per block. A second kernel sums each column. Only this path accepts `--merge-threads-per-block`, `--merge-num-blocks` and the other 1D `--merge-` launch options. Its 256-bin domain has independent defaults. |
+| `--memory-strategy global` or `shared` | Optional histogram selector. Global permits global or warp aggregation. Shared permits block or partial. Without explicit aggregation these choose global or block respectively. |
+| `--partial-histograms P`, `--padding D` | Shared histogram replicas per block and extra 64-bit slots per replica. Defaults 1 and 0. Nonzero padding requires P > 1. This changes replica spacing, never bin count. |
+| `--reduction-strategy thread` | RS and fidelity accumulate thread-local fields and issue global updates per thread. |
+| `--reduction-strategy shuffle` | Default RS and fidelity. Reduce within logical subgroups and publish from one lane per subgroup. |
+| `--reduction-strategy shared` | Reduce all fields through a shared tree with one final writer per block to the global atomics. |
+| `--subgroup-size S` | 2, 4, 8, 16 or 32 (default). Applies to warp histogram and shuffle reductions. Requires a 32-lane physical warp. |
+| `--shared-memory-bytes N` | Positive dynamic bytes per block for stages using shared storage. Omit for the calculated requirement. Explicit larger reservations allow occupancy experiments. |
+
+The [shared host/device traversal](../include/stegano/execution/traversal.hpp)
+assigns logical rectangles to blocks by the two grid strides. Within each
+rectangle, thread coordinates visit positions separated by the two block
+dimensions. The last rectangle is clipped along each axis. These two
+partitions give exactly one owner per item. Automatic grids use the logical
+rectangle dimensions in place of block dimensions. A manual grid with
+too few threads simply takes multiple passes. Z remains one.
+
+**Scratch limits.** For B threads, the shared histogram uses
+`8 × P × (256 + D)` bytes. A shared reduction uses `8 × B × F`, with
+F = 12 for RS and 5 for fidelity. Other stages request zero dynamic bytes.
+The dense merge additionally needs `8 × 256 × grid_blocks` device bytes
+per live histogram. Products and sums are checked before allocation.
+An automatic block may shrink to fit the ordinary per-block limit or a
+smaller explicit reservation. Explicit block dimensions are preserved.
+Larger dynamic reservations require an explicit byte request. The runtime
+checks the device opt-in limit including static storage, requests the
+[function attribute](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EXECUTION.html)
+where needed, rechecks the kernel limit and queries residency with the
+actual bytes. A zero-residency launch fails.
+
+### Workspace and transfers
+
+| Runtime option | Meaning |
+| --- | --- |
+| `--host-memory pageable` or `pinned` | Default pageable. Pinned mode stages each stream's input and output in private page-locked host memory. |
+| `--transfer-strategy sync` or `async` | Default sync uses one stream. Async requires pinned host memory and uses nonblocking CUDA streams. |
+| `--streams S` | Default 1. The workspace bounds S to 1–32 slots. Multiple streams require async transfers. Each stream must receive at least one nonempty row band. |
+| `--chunk-rows R` | Optional positive maximum number of whole rows per transfer. Otherwise split the image evenly among S streams with the first remainder bands one row taller. |
+| `--buffer-reuse on` or `off` | Default off releases at operation end. On retains capacity across calls to the same backend instance. A new CLI process always starts empty. Both modes reuse slots for successive waves within a call. |
+| `--overlap on` or `off` | Default off fences upload and compute phases across streams. On removes those cross-stream fences. Requires at least two asynchronous streams and a device copy engine. |
+
+Each [workspace](../src/compute/cuda/workspace.cuh) belongs to one device.
+The [pipeline](../src/compute/cuda/optimized_pipeline.cuh) plans both possible
+band heights before dispatch. Within a wave, one stream owns each band
+from upload through download. Only completed bands contribute to the host
+merge. Sums combine by addition and maximum error by maximum. Generation
+writes disjoint output slices using a single whole-image M03 decision map.
+All streams complete before a slot is reused or the API returns.
+A transfer failure invalidates the workspace and prevents publication.
+
+For N pixels in the longest band, the per-slot input and output byte sums
+are N + 2,144 for analysis, 3N for generation and 3N + 40 for verification.
+Add dense partials only to device storage. Multiply by S for the live
+capacity request. A retained workspace can exceed this request. The
+execution record distinguishes requested device bytes, reserved capacity,
+pinned staging requested, reused slots, and the number of row chunks.
+Launches with identical band heights share a record. Multiply work and
+thread totals by `instances` for those records. The merge domain is always
+256 bins per band.
+
+### Diagnostic timing and occupancy
+
+Both GPU variants record `effective.timing_ms`. The host steady clock
+measures workspace setup and the backend compute path, including planning,
+trial decisions where applicable, copies, synchronization and host merges.
+Device discovery, file I/O, the separate serial comparison and statistical
+interpretation fall outside that path. The three CUDA event fields sum
+upload, kernel-phase and download intervals across bands. Intervals can
+include stream delays and idle gaps. Concurrent intervals can overlap.
+Use the host clock for elapsed time. These single calls establish no speedup.
+
+`achieved_occupancy` remains null in standalone CLI reports. Section 11c
+can profile a separate default optimized launch using Nsight Compute,
+record the measured and theoretical fractions together in `occupancy.json`,
+or explain missing access. A timeline is still required to establish actual
+copy/compute overlap. See the [experiment protocol](experiments.md).
+
+## Controls planned after M05
 
 These are candidate spellings for **direct runtime inputs**. Add each to
 the public CLI and notebook only when its backend implements and validates
@@ -242,9 +340,6 @@ define the evidence required before use.
 
 | First stage | Proposed options | Applicability |
 | --- | --- | --- |
-| M05 | `--elements-per-thread`, `--tile-width`, `--tile-height`, `--traversal` | Independent work per iteration or tile where the kernel supports it. A stride loop may still need multiple iterations. |
-| M05 | `--memory-strategy`, `--aggregation-strategy`, `--reduction-strategy`, `--shared-memory-bytes`, `--padding`, `--partial-histograms` | Kernel-specific choices. Count padding in counter slots and dynamic memory in bytes per block. Reject unused settings. |
-| M05 | `--host-memory`, `--transfer-strategy`, `--buffer-reuse`, `--streams`, `--overlap` | Per-device policy. A stream count is a positive integer. An overlap request alone supplies no timing evidence. |
 | M06 | `--gpu-count`, `--devices`, `--matrix-count`, `--batch-size`, `--schedule`, `--images-per-device` | Physical devices, total generated images, maximum in-flight images and static ownership. Reject disagreement with an explicit input list. |
 | M07 | `--config`, `--algorithm`, `--warmup`, `--repetitions`, `--max-cases`, `--max-seconds`, `--max-bytes` | Versioned cases and budgets. Select only independently supported computations. Bind the CPU reference to the same selection. |
 | M08 | `--cpu-threads`, `--chunk-size`, `--schedule` | CPU workers and static or dynamic assignment. Use pixels for pixel loops, whole groups for RS and whole images for inter-device scheduling. |
@@ -312,7 +407,7 @@ example. The count of active lanes during execution requires measurement.
 
 ### Evidence per execution
 
-The [M04 JSON writer](../src/io/report_writer.cpp) emits
+The [execution JSON writer](../src/io/report_writer.cpp) emits
 `steganocuda.execution.v1` when given `--execution-output NEW_JSON`.
 `requested` preserves explicit CLI strings, `workload` identifies the
 input, and `effective` holds the backend, device and per-kernel plans.

@@ -1,7 +1,7 @@
 # Milestone acceptance criteria
 
-**M04 passed independent GPU validation on 17 December 2026.** M05–M09
-are planned. This document refines
+**M04 and M05 passed independent single-GPU validation on 17 December 2026.**
+M06–M09 are planned. This document refines
 [the original sequence](../Documents/SteganoCUDA_Implementation_Context.md)
 §11 using the [execution configuration architecture](execution_configuration.md)
 and the [specification](../Documents/SteganoCUDA_Project_Specification.pdf)
@@ -15,7 +15,7 @@ validated implementation are separate kinds of evidence.
 | M02 · FR03–04 | Sequential analysis | [Eight CPU tests and hand-calculated reference values](algorithm_traceability.md#m02-colab-validation) |
 | M03 · FR02 | Controlled experiments and fidelity | [Twelve CPU tests and verified Colab export](algorithm_traceability.md#m03-colab-validation) |
 | [M04](#m04-naive-cuda) · FR05 | One physical GPU | [15 CPU and two CUDA tests passed on Colab](algorithm_traceability.md#m04-colab-validation) |
-| [M05](#m05-optimized-cuda) · FR06 | Optimized kernels and transfers | Correctness and resource evidence against both baselines |
+| [M05](#m05-optimized-cuda) · FR06 | Optimized kernels and transfers | [16 CPU and three CUDA tests passed on Colab](algorithm_traceability.md#m05-colab-validation) with agreement across all three backends. |
 | [M06](#m06-multi-gpu-execution) · FR07 | Static distribution of independent images | Complete, unique, ordered jobs and physical device evidence |
 | [M07](#m07-benchmarking) · FR08 | Controlled parameter sweeps | Reproducible, bounded comparisons with raw observations and export |
 | [M08](#m08-cpu-threading-and-scheduling) · FR09 and FR11 | Threaded CPU and dynamic scheduling | Equivalent results, measured worker loads and stable ordering |
@@ -122,9 +122,14 @@ cli=./build/cuda/steganocuda
 
 The [launch contract](execution_configuration.md#m04-launch-contract)
 documents the available controls and restrictions. Independent M04
-validation is complete. **M05 still requires user authorization.**
+validation is complete.
 
 ## M05 optimized CUDA
+
+The [implementation](execution_configuration.md#m05-optimized-execution)
+passed [independent validation on a Tesla T4](algorithm_traceability.md#m05-colab-validation).
+See the [Colab procedure](colab_workflow.md#validate-m05-on-colab) to reproduce the checks.
+The following criteria apply to a single physical GPU.
 
 - Keep `cuda-naive` as a selectable baseline. Compare it with optimized
   alternatives on identical data. Require exact raw results and the same
@@ -146,6 +151,22 @@ validation is complete. **M05 still requires user authorization.**
   claiming it. See [NVIDIA transfer guidance](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#asynchronous-and-overlapping-transfers-with-computation).
 - Compare theoretical occupancy with profiler observations where available.
   Report slowdowns and missing profiler access. No minimum speedup is required.
+
+### M05 acceptance evidence
+
+| Check | Required evidence |
+| --- | --- |
+| 05.1 · Regression | All 16 CPU tests and all three CUDA tests run and pass on the same source. A skip leaves GPU validation incomplete. |
+| 05.2 · Correctness | Compare exact counts, images, statuses and full-precision metrics using the M04 comparison rules. Include both PGM files, all distributions, altered trials, a zero-rate control and a squared-error sum above 32 bits. |
+| 05.3 · Geometry | Exercise undersized, exact and oversized grids, unequal row chunks, tile edges, 1D and 2D overrides, odd blocks and incomplete subgroups. Require one owner per work item. |
+| 05.4 · Strategy | Check all four histogram paths, the separate merge, all three reduction methods, padded replicas, occupancy with actual dynamic bytes and rejection of invalid options. |
+| 05.5 · Memory | Exercise pageable and pinned storage, synchronous and asynchronous copies, single and multiple streams, allocation, repeated calls, growth and independent row bands. Check overlap eligibility wherever supported. |
+| 05.6 · Evidence | Save the complete diagnostics ZIP with both baselines and optimized outputs. Record unavailable profiling and sanitizer checks. A scheduling request alone cannot establish overlap. |
+
+The default 37 × 11 validation case uses a 2D block of 8 × 4 and two
+elements per thread. Expect a 3 × 3 histogram grid, 4,112 shared bytes per
+block, 18,432 bytes of dense partials, a 256-bin merge and a 1 × 3 RS grid
+with default device limits. **M06 requires separate authorization.**
 
 ## M06 multi-GPU execution
 

@@ -9,20 +9,19 @@ std::unique_ptr<IComputeBackend> make_cuda_backend(const execution::ExecutionCon
 #endif
 
 std::unique_ptr<IComputeBackend> make_backend(std::string_view name) {
-    execution::ExecutionConfig config;
-    config.backend = name;
-    return make_backend(config);
+    return make_backend(execution::parse_config({{"--backend", std::string(name)}},
+                                                execution::Operation::analyze));
 }
 
 std::unique_ptr<IComputeBackend> make_backend(const execution::ExecutionConfig& config) {
     if (config.backend == "cpu" || config.backend == "cpu-serial") {
         return std::make_unique<CpuSerialBackend>();
     }
-    if (config.backend == "cuda-naive") {
+    if (config.backend == "cuda-naive" || config.backend == "cuda-optimized") {
 #ifdef STEGANO_CUDA
         return make_cuda_backend(config);
 #else
-        throw std::invalid_argument("cuda-naive unavailable in this CPU-only build. "
+        throw std::invalid_argument(config.backend + " unavailable in this CPU-only build. "
                                     "Configure with STEGANO_ENABLE_CUDA=ON");
 #endif
     }

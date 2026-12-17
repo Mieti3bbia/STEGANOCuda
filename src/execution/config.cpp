@@ -12,6 +12,7 @@ const char* name(Kernel kernel) {
         case Kernel::rs: return "rs";
         case Kernel::fixture: return "fixture";
         case Kernel::fidelity: return "fidelity";
+        case Kernel::merge: return "merge";
     }
     throw std::logic_error("unknown kernel");
 }
@@ -136,6 +137,8 @@ bool active(Kernel kernel, Operation op) {
 
 } // namespace
 
+void parse_optimization(Options& pending, ExecutionConfig& config, Operation operation);
+
 ExecutionConfig parse_config(const Options& options, Operation operation) {
     ExecutionConfig config;
     auto pending = options;
@@ -151,7 +154,7 @@ ExecutionConfig parse_config(const Options& options, Operation operation) {
         }
         return config;
     }
-    if (config.backend != "cuda-naive") {
+    if (config.backend != "cuda-naive" && config.backend != "cuda-optimized") {
         throw std::invalid_argument("unsupported backend: " + config.backend);
     }
     if (auto key = pending.extract("--device"); !key.empty()) {
@@ -163,6 +166,17 @@ ExecutionConfig parse_config(const Options& options, Operation operation) {
         if (active(k, operation)) {
             config.overrides[static_cast<std::size_t>(k)] =
                 scope(pending, std::string("--") + name(k) + "-");
+        }
+    }
+    if (config.backend == "cuda-optimized") {
+        parse_optimization(pending, config, operation);
+        if (operation == Operation::analyze &&
+            config.tuning.at(static_cast<std::size_t>(Kernel::histogram)).aggregation == Aggregation::partial) {
+            auto& merge = config.overrides.at(static_cast<std::size_t>(Kernel::merge));
+            merge = scope(pending, "--merge-");
+            if (merge.spatial.value_or(false)) {
+                throw std::invalid_argument("the histogram merge uses 1d bin indices");
+            }
         }
     }
     if (!pending.empty()) {
