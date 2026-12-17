@@ -10,6 +10,13 @@
 
 namespace stegano::compute::gpu {
 
+// Shared by the naive and optimized analysis paths. The GPU returns only
+// integer counts. The CPU interprets the 256 bins and the four RS triples
+// (regular, singular, unchanged for each mask and inversion).
+inline constexpr unsigned histogram_bins = 256;
+inline constexpr unsigned rs_fields = 4 * 3;
+using AnalysisCounters = std::array<unsigned long long, histogram_bins + rs_fields>;
+
 using Clock = std::chrono::steady_clock;
 inline double elapsed(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -63,7 +70,7 @@ struct Slot {
     Events events;
     unsigned char* device{};
     unsigned char* pinned{};
-    std::array<unsigned long long, 268> counters{};
+    AnalysisCounters counters{};
     std::size_t device_capacity{}, pinned_capacity{};
 
     Slot() = default;
@@ -80,6 +87,8 @@ struct Slot {
     void allocate(std::size_t bytes, std::size_t host, bool async) {
         if (async) check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "create stream");
         events.create();
+        // One global allocation per stream holds the entire band. The
+        // per-block shared memory is requested separately at kernel launch.
         check(cudaMalloc(reinterpret_cast<void**>(&device), bytes), "allocate stream workspace");
         device_capacity = bytes;
         if (host) {
@@ -120,6 +129,8 @@ public:
         check(cudaMemGetInfo(&free, &total), "workspace memory budget");
         run.free_memory = free;
         run.total_memory = total;
+        // Reuse is possible only across calls on this backend instance.
+        // Starting another CLI process always starts with an empty workspace.
         run.reused_slots = slots_.size();
         if (slots_.empty()) {
             if (run.allocation_bytes > free) {

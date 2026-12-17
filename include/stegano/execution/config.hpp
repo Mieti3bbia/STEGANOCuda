@@ -1,5 +1,7 @@
 #pragma once
 
+#include "stegano/execution/traversal.hpp"
+
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -43,6 +45,8 @@ struct GridChoice {
     std::uint32_t limit{};
 };
 
+// A missing choice inherits the common setting. An explicit "auto" grid
+// overrides a manual default, so it must remain distinct from a missing grid.
 struct KernelConfig {
     std::optional<bool> spatial;
     std::optional<BlockChoice> block;
@@ -62,6 +66,8 @@ struct MemoryConfig {
     bool pinned{}, asynchronous{}, reuse{}, overlap{};
 };
 
+// Request from the CLI. At this point we know neither the image dimensions
+// nor how many blocks the selected kernel can keep resident on the GPU.
 struct ExecutionConfig {
     std::string backend{"cpu"};
     int device{};
@@ -90,18 +96,25 @@ struct KernelLimits {
     std::uint64_t static_shared_bytes{}, max_dynamic_bytes{};
 };
 
+// Effective plan for one kernel on one band height. For RS, columns counts
+// complete groups of four pixels per row. For the histogram it counts pixels.
+// The merge is a separate 1D operation with one work item per intensity bin.
 struct Launch {
     Kernel kernel{};
     bool spatial{}, automatic_block{}, reduced_block{}, limited_grid{};
     GridMode mode{};
     KernelLimits limits{};
     std::uint64_t columns{}, rows{}, work_items{};
-    Shape block{}, grid{};
+    Shape block{}, grid{}; // Threads per block and blocks per grid, respectively.
     std::uint64_t threads_per_block{}, blocks{}, threads{}, warps_per_block{}, warps{};
     unsigned max_warps_per_sm{}, active_blocks_per_sm{}, active_warps_per_sm{};
     double lane_fill{}, theoretical_occupancy{};
     Optimization tuning;
     std::uint64_t required_bytes{}, dynamic_bytes{}, partial_bytes{}, instances{1};
+    // Both the grid calculation and the optimized kernel use this exact map.
+    // A linear traversal flattens the domain here, retaining columns/rows above
+    // for the report and for reconstructing the original image row.
+    Mapping mapping{};
 };
 
 // Device queries stay in the CUDA target. Tests can supply explicit limits
@@ -115,7 +128,8 @@ Launch resolve(const ExecutionConfig& config, Kernel kernel, std::uint64_t width
                std::uint64_t height, const DeviceLimits& device, KernelLimits limits,
                const Residency& resident_blocks);
 
-// Contiguous full-row chunks. Equal heights have identical launch plans.
+// Contiguous full-row chunks. The first long_count bands have "rows" rows,
+// all remaining bands have short_rows. Equal heights share a launch plan.
 struct Bands {
     std::uint64_t count{}, rows{}, long_count{}, short_rows{};
     std::uint64_t height(std::uint64_t i) const { return i < long_count ? rows : short_rows; }

@@ -59,7 +59,8 @@ Launch plan(const ExecutionConfig& config, DeviceRun& run, Kernel id, Function f
 // A partition has at most two heights. Resolve and validate both before
 // allocating resources or dispatching any work.
 struct BandPlan {
-    std::size_t pixels{}, inputs{}, output{}, partial{};
+    std::size_t pixels{};
+    std::size_t inputs{}, output{}, partial{}; // Bytes in the three device regions.
     std::vector<Launch> stages;
 };
 
@@ -72,20 +73,24 @@ inline BandPlan prepare_band(const Job& job, const ExecutionConfig& config, Devi
     };
     const auto n = checked_product(rows, job.width, "chunk pixels");
     b.pixels = static_cast<std::size_t>(n);
+    // All planes contain one byte per pixel. Analysis reads only the
+    // image. Generation also reads decisions. Verification adds a test image.
     const auto planes = job.op == Operation::analyze ? 1U : job.op == Operation::generate ? 2U : 3U;
     const auto inputs = checked_product(n, planes, "chunk inputs");
     if (inputs > SIZE_MAX) throw InvalidLaunch("chunk inputs exceed size_t");
     b.inputs = static_cast<std::size_t>(inputs);
     if (job.op == Operation::analyze) {
-        b.output = 268 * sizeof(Count);
+        b.output = (histogram_bins + rs_fields) * sizeof(Count);
         const auto strategy = config.tuning.at(static_cast<std::size_t>(Kernel::histogram)).aggregation;
         if (strategy == Aggregation::global) add(Kernel::histogram, optimized::global_histogram);
         else if (strategy == Aggregation::warp) add(Kernel::histogram, optimized::warp_histogram);
         else add(Kernel::histogram, optimized::shared_histogram);
+        // Only partial aggregation writes a dense histogram per block.
+        // Merge those rows before downloading the single final histogram.
         if (strategy == Aggregation::partial) {
             if (b.stages.front().partial_bytes > SIZE_MAX) throw InvalidLaunch("histogram partials exceed size_t");
             b.partial = static_cast<std::size_t>(b.stages.front().partial_bytes);
-            b.stages.push_back(plan(config, run, Kernel::merge, optimized::merge, 256, 1, instances));
+            b.stages.push_back(plan(config, run, Kernel::merge, optimized::merge, histogram_bins, 1, instances));
         }
         add(Kernel::rs, optimized::rs);
     } else if (job.op == Operation::generate) {
@@ -110,7 +115,7 @@ struct Chunk {
     const Job& job;
     const BandPlan& band;
     Slot& slot;
-    std::size_t offset;
+    std::size_t offset; // First pixel of this band in each host image.
 
     Pixel* input() const { return slot.device + band.output + band.partial; }
     void* destination() const {
@@ -142,52 +147,58 @@ struct Chunk {
         slot.events.mark(upload_end, slot.stream);
     }
 
-    void compute() const {
+    // One entry per kernel, in stream order. The plan already describes
+    // both the launch geometry and the logical work assigned to the threads.
+    void launch(const Launch& p) const {
         const auto stream = slot.stream;
         auto* counts = reinterpret_cast<Count*>(slot.device);
         auto* partials = band.partial ? reinterpret_cast<Count*>(slot.device + band.output) : nullptr;
         auto* pixels = input();
         const auto n = band.pixels;
+        const auto grid = dimensions(p.grid);
+        const auto block = dimensions(p.block);
+        const auto bytes = static_cast<std::size_t>(p.dynamic_bytes);
+        const auto& t = p.tuning;
+        const auto& work = p.mapping;
+        switch (p.kernel) {
+        case Kernel::histogram:
+            if (t.aggregation == Aggregation::global) {
+                optimized::global_histogram<<<grid, block, 0, stream>>>(work, pixels, counts);
+            } else if (t.aggregation == Aggregation::warp) {
+                optimized::warp_histogram<<<grid, block, 0, stream>>>(work, pixels, counts, t.subgroup);
+            } else {
+                optimized::shared_histogram<<<grid, block, bytes, stream>>>(
+                    work, pixels, counts, partials, t.replicas, histogram_bins + t.padding);
+            }
+            break;
+        case Kernel::merge:
+            optimized::merge<<<grid, block, 0, stream>>>(partials, band.stages.front().blocks, counts);
+            break;
+        case Kernel::rs:
+            optimized::rs<<<grid, block, bytes, stream>>>(work, pixels, job.width, counts + histogram_bins,
+                                                        method(t.reduction), t.subgroup);
+            break;
+        case Kernel::fixture:
+            optimized::fixture<<<grid, block, 0, stream>>>(work, pixels, pixels + n, slot.device);
+            break;
+        case Kernel::fidelity:
+            optimized::fidelity<<<grid, block, bytes, stream>>>(work, pixels, pixels + n, pixels + 2*n,
+                                                               counts, method(t.reduction), t.subgroup);
+            break;
+        }
+        check(cudaGetLastError(), name(p.kernel));
+    }
+
+    void compute() const {
+        const auto stream = slot.stream;
+        // A generated image overwrites every output byte. The other
+        // operations accumulate into counters that must start at zero.
         if (job.op != Operation::generate) {
             check(cudaMemsetAsync(slot.device, 0, band.output, stream), "clear band counters");
         }
         slot.events.mark(kernels_begin, stream);
-        for (const auto& p : band.stages) {
-            if (!p.work_items) continue;
-            const auto grid = dimensions(p.grid);
-            const auto block = dimensions(p.block);
-            const auto bytes = static_cast<std::size_t>(p.dynamic_bytes);
-            const auto& t = p.tuning;
-            const Mapping work{p.spatial ? p.columns : p.work_items, p.spatial ? p.rows : 1,
-                t.tile_width ? t.tile_width : Count(block.x) * t.elements,
-                t.tile_height ? t.tile_height : block.y};
-            switch (p.kernel) {
-            case Kernel::histogram:
-                if (t.aggregation == Aggregation::global) {
-                    optimized::global_histogram<<<grid, block, 0, stream>>>(work, pixels, counts);
-                } else if (t.aggregation == Aggregation::warp) {
-                    optimized::warp_histogram<<<grid, block, 0, stream>>>(work, pixels, counts, t.subgroup);
-                } else {
-                    optimized::shared_histogram<<<grid, block, bytes, stream>>>(
-                        work, pixels, counts, partials, t.replicas, 256 + t.padding);
-                }
-                break;
-            case Kernel::merge:
-                optimized::merge<<<grid, block, 0, stream>>>(partials, band.stages.front().blocks, counts);
-                break;
-            case Kernel::rs:
-                optimized::rs<<<grid, block, bytes, stream>>>(work, pixels, job.width, counts + 256,
-                                                            method(t.reduction), t.subgroup);
-                break;
-            case Kernel::fixture:
-                optimized::fixture<<<grid, block, 0, stream>>>(work, pixels, pixels + n, slot.device);
-                break;
-            case Kernel::fidelity:
-                optimized::fidelity<<<grid, block, bytes, stream>>>(work, pixels, pixels + n, pixels + 2*n,
-                                                                   counts, method(t.reduction), t.subgroup);
-                break;
-            }
-            check(cudaGetLastError(), name(p.kernel));
+        for (const auto& stage : band.stages) {
+            if (stage.work_items) launch(stage);
         }
         slot.events.mark(kernels_end, stream);
     }
@@ -204,7 +215,9 @@ struct Chunk {
         slot.events.mark(download_end, slot.stream);
     }
 
-    void finish(std::array<Count, 268>& total, Timings& timings) const {
+    // Wait for this slot's download before reading its host buffer. Each
+    // band contributes sums except the last fidelity field (maximum error).
+    void finish(AnalysisCounters& total, Timings& timings) const {
         slot.events.collect(timings);
         if (slot.pinned) std::memcpy(destination(), slot.pinned, band.output);
         if (job.op == Operation::generate) return;
@@ -216,8 +229,29 @@ struct Chunk {
     }
 };
 
-inline std::array<Count, 268> execute(const Job& job, const ExecutionConfig& config,
-                                      DeviceRun& run, Workspace& workspace) try {
+// A wave contains at most one band per stream. Stream order always protects
+// a band's upload -> kernels -> download dependency. With overlap disabled,
+// also wait for every stream at the two boundaries between phases.
+inline void process_wave(const std::vector<Chunk>& wave, bool overlap,
+                         AnalysisCounters& total, Timings& timings) {
+    const bool wait_between_phases = !overlap && wave.size() > 1;
+    for (const auto& chunk : wave) chunk.upload();
+    if (wait_between_phases) {
+        for (const auto& chunk : wave) chunk.slot.events.wait(upload_end);
+    }
+    for (const auto& chunk : wave) chunk.compute();
+    if (wait_between_phases) {
+        for (const auto& chunk : wave) chunk.slot.events.wait(kernels_end);
+    }
+    for (const auto& chunk : wave) chunk.download();
+    for (const auto& chunk : wave) chunk.finish(total, timings);
+}
+
+// Host entry point for cuda-optimized. Partition rows first, then plan the
+// kernels for each distinct band height. With one stream and no chunk limit
+// there is just one band covering the entire image.
+inline AnalysisCounters execute(const Job& job, const ExecutionConfig& config,
+                                DeviceRun& run, Workspace& workspace) try {
     const auto& m = config.memory;
     run.memory = m;
     const auto bands = partition(job.height, m, run.limits.copy_engines);
@@ -228,10 +262,12 @@ inline std::array<Count, 268> execute(const Job& job, const ExecutionConfig& con
     const auto data_bytes = checked_sum(full.inputs, full.output, "staging bytes");
     workspace.prepare(run, checked_sum(data_bytes, full.partial, "device slab"), m.pinned ? data_bytes : 0);
 
-    std::array<Count, 268> total{};
+    AnalysisCounters total{};
     std::vector<Chunk> wave;
     wave.reserve(m.streams);
     std::size_t offset = 0;
+    // process_wave waits for all results before we assign the next set of
+    // bands to the same slots. Offsets always advance in whole image rows.
     for (std::uint64_t i = 0; i < bands.count;) {
         wave.clear();
         while (i < bands.count && wave.size() < m.streams) {
@@ -240,16 +276,7 @@ inline std::array<Count, 268> execute(const Job& job, const ExecutionConfig& con
             offset += band.pixels;
             ++i;
         }
-        for (const auto& chunk : wave) chunk.upload();
-        if (!m.overlap && wave.size() > 1) {
-            for (const auto& chunk : wave) chunk.slot.events.wait(upload_end);
-        }
-        for (const auto& chunk : wave) chunk.compute();
-        if (!m.overlap && wave.size() > 1) {
-            for (const auto& chunk : wave) chunk.slot.events.wait(kernels_end);
-        }
-        for (const auto& chunk : wave) chunk.download();
-        for (const auto& chunk : wave) chunk.finish(total, run.timings);
+        process_wave(wave, m.overlap, total, run.timings);
     }
     if (!m.reuse) workspace.release();
     return total;

@@ -14,6 +14,49 @@ It refines the implementation sequence while preserving the original numerical
 definitions and documents. Each experiment must be reproducible from its input,
 requested settings, effective settings, version and hardware record.
 
+## Dai pixel ai thread
+
+Per seguire `analyze --backend cuda-optimized` in VS Code, apri prima
+[launch.cpp](../src/execution/launch.cpp) e [traversal.hpp](../include/stegano/execution/traversal.hpp).
+Il primo file decide **quanti blocchi e thread lanciare**. Nel secondo,
+**`Mapping::visit()` determina quali elementi elabora ciascun thread**.
+Con `Ctrl+P` puoi aprire un file per nome e con `Ctrl+Shift+F` cercare le
+funzioni della tabella.
+
+| Passo | Dove guardare | Che cosa succede |
+| --- | --- | --- |
+| 1 · Richiesta | [`parse_config`](../src/execution/config.cpp) → [`AnalysisService::analyze`](../src/application/analysis_service.cpp) | La CLI raccoglie i parametri. Il servizio chiede al backend di produrre i conteggi. |
+| 2 · Fasce di righe | [`CudaBackend::analyze_raw`](../src/compute/cuda/cuda_backend.cu) → [`execute`](../src/compute/cuda/optimized_pipeline.cuh) → [`partition`](../src/execution/optimization.cpp) | La CPU divide l'immagine in fasce di righe intere. Con uno stream e senza limite di righe, una fascia contiene tutta l'immagine. |
+| 3 · Griglia | [`resolve`, `resolve_block`, `make_mapping`, `resolve_grid`](../src/execution/launch.cpp) | Per ogni kernel la CPU decide il dominio di lavoro, il numero di thread per blocco, l'area coperta a ogni visita e il numero di blocchi. |
+| 4 · Memoria e lancio | [`Slot::allocate`](../src/compute/cuda/workspace.cuh) → [`process_wave`, `Chunk::launch`](../src/compute/cuda/optimized_pipeline.cuh) | La CPU prepara la memoria con `cudaMalloc`, trasferisce i dati e lancia i kernel con `<<<grid, block, bytes, stream>>>`. Il terzo argomento specifica i byte di memoria condivisa dinamica per blocco. |
+| 5 · Assegnazione | [`traverse`](../src/compute/cuda/kernels/optimized.cuh) → [`Mapping::visit`](../include/stegano/execution/traversal.hpp) | Sulla GPU il ciclo esterno seleziona le regioni del blocco. Il ciclo interno assegna a ciascun thread gli elementi della regione. La funzione `fn` elabora ogni indice valido. |
+| 6 · Risultati | [`Chunk::finish`](../src/compute/cuda/optimized_pipeline.cuh) → [`AnalysisService`](../src/application/analysis_service.cpp) | La CPU combina i conteggi delle fasce, li confronta con il [calcolo seriale](../src/compute/cpu/cpu_serial_backend.cpp) e li passa all'[interprete statistico](../src/statistics/statistics_interpreter.cpp). |
+
+### Esempio verificabile con 570 × 428 pixel
+
+Con blocchi di 16 × 16 thread, un elemento per visita e una sola fascia,
+il kernel dell'istogramma lavora sui pixel. RS lavora su gruppi di quattro
+pixel orizzontali. Ogni riga contiene 142 gruppi completi e due pixel
+residui. Quei due pixel contribuiscono all'istogramma.
+
+| Kernel | Dominio | Griglia automatica | Griglia manuale `--grid-dim 32,8` |
+| --- | ---: | ---: | ---: |
+| Istogramma | 570 × 428 pixel | 36 × 27 blocchi | 32 × 8 blocchi |
+| RS | 142 × 428 gruppi | 9 × 27 blocchi | 32 × 8 blocchi |
+
+Nell'istogramma, il thread `(3,4)` del blocco `(2,1)` parte da
+`(2 × 16 + 3, 1 × 16 + 4) = (35,20)`. Con la griglia manuale passa
+poi al pixel `(547,20)`, 32 blocchi più a destra.
+Il passo verticale è di 8 × 16 = 128 righe. Visita quindi due colonne
+su ciascuna delle righe 20, 148, 276 e 404. La griglia automatica assegna
+questi otto pixel a otto blocchi diversi.
+
+Per seguire gli indici anche senza GPU, metti un breakpoint in
+[`image_example()`](../tests/unit/optimization.cpp) e avvia il test
+`test_optimization` in Debug. `check_coverage()` verifica che ogni elemento
+sia visitato esattamente una volta. Con il backend `cuda-naive` il punto
+corrispondente è [`cursor()`](../src/compute/cuda/kernels/naive.cuh).
+
 ## What stays fixed
 
 - [Image](../include/stegano/domain/image.hpp) holds an owning, contiguous

@@ -46,6 +46,8 @@ domain::RawAnalysis CpuSerialBackend::analyze_raw(const domain::Image& image) {
         ++raw.histogram[sample];
     }
 
+    // This serial loop is the reference for the CUDA group mapping.
+    // Advance to the next row by the full width, even on a partial tail.
     auto& rs = raw.rs;
     constexpr auto stride = domain::RsCounts::group_width;
     const auto columns = width - width % stride;

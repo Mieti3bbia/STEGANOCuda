@@ -528,6 +528,23 @@ The original ZIP remains unchanged. Compute Sanitizer was disabled.
 Actual copy/compute overlap, speedup and physical multi-GPU operation
 remain unverified.
 
+### M05 work mapping refactor
+
+The [walkthrough](execution_configuration.md#dai-pixel-ai-thread) follows the
+shared mapping from the host planner to the device callback. The
+[coverage test](../tests/unit/optimization.cpp) checks the 570 × 428 example
+on the host, including the incomplete right edge of each RS row.
+
+Local regression checks used commit `e929de702505eb99fb08e40d850b01b8226c6fbe`
+as the baseline. All 16 CPU tests passed in Release, strict Debug and
+Debug with AddressSanitizer and UndefinedBehaviorSanitizer. Before and after
+the refactor, 48 CLI invocations gave identical output, diagnostics and
+exit codes. A separate host comparison found identical plans or rejection
+messages for 23,520 combinations of kernel, dimensions and launch options.
+NVRTC 13.0.88 produced byte-identical kernel binaries for sm_75, sm_80,
+sm_90 and sm_120. The Linux CUDA CLI and three test programs linked for
+sm_75. The refactored host code still awaits execution on a physical GPU.
+
 ## Boundaries for future implementation
 
 - `ApplicationController` validates requests and delegates to `FixtureService`,

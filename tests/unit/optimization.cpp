@@ -68,6 +68,53 @@ void policies() {
           plan(warp, Kernel::rs).tuning.subgroup == 2, "subgroups");
 }
 
+// Simulate the CUDA indices on the host. Exercise the exact map passed to
+// the kernel, with a separate counter for each logical work item.
+void check_coverage(const Launch& p) {
+    std::vector<unsigned> seen(static_cast<std::size_t>(p.work_items));
+    for (unsigned by = 0; by < p.grid.y; ++by) {
+        for (unsigned bx = 0; bx < p.grid.x; ++bx) {
+            for (unsigned ty = 0; ty < p.block.y; ++ty) {
+                for (unsigned tx = 0; tx < p.block.x; ++tx) {
+                    p.mapping.visit(bx, by, p.grid.x, p.grid.y, tx, ty, p.block.x, p.block.y,
+                                    [&](std::size_t i) { ++seen.at(i); });
+                }
+            }
+        }
+    }
+    for (auto visits : seen) check(visits == 1, "unique coverage");
+}
+
+// Reproduce the 570 x 428 example without requiring its JPEG or a GPU.
+// Each automatic tile has one owner. A 32 x 8 manual grid forces revisits
+// by some blocks and leaves other blocks idle in the narrower RS domain.
+void image_example() {
+    Options flags{{"--geometry", "2d"}, {"--block-dim", "16,16"}};
+    for (bool manual : {false, true}) {
+        if (manual) flags["--grid-dim"] = "32,8";
+        const auto config = request(flags);
+        const auto histogram = plan(config, Kernel::histogram, 570, 428);
+        const auto groups = plan(config, Kernel::rs, 570, 428);
+        check(histogram.work_items == 243960 && histogram.dynamic_bytes == 2048, "pixel count and shared histogram bytes");
+        check(groups.columns == 142 && groups.work_items == 60776, "full RS groups per row");
+        check(histogram.grid.x == (manual ? 32U : 36U) && histogram.grid.y == (manual ? 8U : 27U),
+              "histogram grid");
+        check(groups.grid.x == (manual ? 32U : 9U) && groups.grid.y == (manual ? 8U : 27U),
+              "RS grid");
+        check_coverage(histogram);
+        check_coverage(groups);
+
+        // Thread (3,4) of block (2,1) starts at (35,20). In manual mode
+        // its next tile starts 32 blocks farther right (512 pixels).
+        std::vector<std::size_t> indices;
+        histogram.mapping.visit(2, 1, histogram.grid.x, histogram.grid.y, 3, 4, 16, 16,
+                                [&](std::size_t i) { indices.push_back(i); });
+        check(indices.size() == (manual ? 8U : 1U) && indices.front() == 20 * 570 + 35,
+              "first pixel and visit count");
+        if (manual) check(indices[1] == 20 * 570 + 547, "next horizontal tile");
+    }
+}
+
 void ownership() {
     for (unsigned w : {1U,3U,4U,5U,10U,37U,48U}) {
         for (unsigned h : {1U,2U,11U,16U}) {
@@ -82,20 +129,7 @@ void ownership() {
                     const auto c = request(flags, k == Kernel::fixture ? Operation::generate :
                                                   k == Kernel::fidelity ? Operation::verify : Operation::analyze);
                     const auto p = plan(c,k,w,h);
-                    const auto& t = p.tuning;
-                    const auto b = p.block;
-                    const auto g = p.grid;
-                    const Mapping map{p.spatial ? p.columns : p.work_items, p.spatial ? p.rows : 1,
-                        t.tile_width ? t.tile_width : std::uint64_t{b.x} * t.elements,
-                        t.tile_height ? t.tile_height : b.y};
-                    std::vector<unsigned> seen(static_cast<std::size_t>(p.work_items));
-                    for (unsigned y = 0; y < g.y * b.y; ++y) {
-                        for (unsigned x = 0; x < g.x * b.x; ++x) {
-                            map.visit(x/b.x,y/b.y,g.x,g.y,x%b.x,y%b.y,b.x,b.y,
-                                [&](std::size_t i) { ++seen.at(i); });
-                        }
-                    }
-                    for (auto n : seen) check(n == 1, "unique coverage");
+                    check_coverage(p);
                 }
             }
         }
@@ -203,6 +237,7 @@ void rejections() {
 int main() try {
     policies();
     ownership();
+    image_example();
     reductions();
     bands();
     rejections();

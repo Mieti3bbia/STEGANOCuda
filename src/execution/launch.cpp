@@ -1,7 +1,6 @@
 #include "stegano/execution/config.hpp"
 
 #include <algorithm>
-#include <limits>
 #include <stdexcept>
 
 namespace stegano::execution {
@@ -22,10 +21,6 @@ std::uint64_t checked_sum(std::uint64_t a, std::uint64_t b, const char* field) {
 
 namespace {
 
-std::uint64_t ceil_div(std::uint64_t n, std::uint64_t d) {
-    return n / d + (n % d != 0);
-}
-
 void bound(std::uint64_t value, std::uint64_t max, const char* field) {
     if (!value || value > max) {
         throw std::invalid_argument(std::string(field) + " requested " + std::to_string(value) +
@@ -33,6 +28,9 @@ void bound(std::uint64_t value, std::uint64_t max, const char* field) {
     }
 }
 
+// Dynamic shared memory belongs to one block. A replicated histogram
+// scales with the number of bins, a shared reduction with the thread count.
+// Only the latter can fit a smaller budget by reducing an automatic block.
 bool shared_fits(Launch& p, const DeviceLimits& d, std::uint64_t threads, bool fixed) {
     const auto& t = p.tuning;
     std::uint64_t slots{};
@@ -51,9 +49,13 @@ bool shared_fits(Launch& p, const DeviceLimits& d, std::uint64_t threads, bool f
         ", required " + std::to_string(p.required_bytes) + ", supported up to " + std::to_string(max));
 }
 
+// Decide blockDim before gridDim. An explicit block must fit as supplied.
+// For an automatic block, halve the longer axis until at least one block
+// can reside on an SM with this kernel's actual shared memory reservation.
 void resolve_block(Launch& plan, const std::optional<BlockChoice>& request,
                    const DeviceLimits& device, const DynamicResidency& resident_blocks) {
     plan.automatic_block = !request;
+    const Shape preferred = plan.spatial ? Shape{16, 16} : Shape{256};
     const auto max = std::min(device.threads_per_block, plan.limits.threads_per_block);
     auto& block = plan.block;
     if (request) {
@@ -64,7 +66,7 @@ void resolve_block(Launch& plan, const std::optional<BlockChoice>& request,
             block = {static_cast<std::uint32_t>(threads)};
         }
     } else {
-        block = plan.spatial ? Shape{16, 16} : Shape{256};
+        block = preferred;
         block.x = std::min(block.x, device.block.x);
         block.y = std::min(block.y, device.block.y);
     }
@@ -78,7 +80,9 @@ void resolve_block(Launch& plan, const std::optional<BlockChoice>& request,
             if (active) {
                 plan.threads_per_block = size;
                 plan.active_blocks_per_sm = active;
-                break;
+                plan.reduced_block = plan.automatic_block &&
+                                     (block.x != preferred.x || block.y != preferred.y);
+                return;
             }
         }
         if (request || size == 1) {
@@ -91,42 +95,58 @@ void resolve_block(Launch& plan, const std::optional<BlockChoice>& request,
     }
 }
 
-void resolve_grid(Launch& p, const GridChoice& choice, const DeviceLimits& device) {
-    p.mode = choice.mode;
-    const bool automatic = choice.mode == GridMode::automatic;
+// This is the single definition of the region covered by one block visit.
+// A 16 x 16 block normally visits 16 x 16 items, or 32 x 16 when E = 2.
+// Explicit tiles have their own dimensions, independent of the block.
+Mapping make_mapping(const Launch& plan) {
+    const auto& tuning = plan.tuning;
+    const auto width = tuning.tile_width ? tuning.tile_width :
+        checked_product(plan.block.x, tuning.elements, "block coverage");
+    const auto height = tuning.tile_height ? tuning.tile_height : plan.block.y;
+    return {plan.spatial ? plan.columns : plan.work_items, plan.spatial ? plan.rows : 1,
+            width, height};
+}
+
+void validate_grid(const GridChoice& choice, bool spatial, const DeviceLimits& device) {
     const bool capped = choice.limit != 0;
     const auto& dims = choice.dimensions;
     if (choice.mode == GridMode::hybrid) {
-        if (capped == p.spatial || (!capped && ((dims.x == 0) == (dims.y == 0)))) {
+        const bool one_auto_axis = (dims.x == 0) != (dims.y == 0);
+        const bool valid = spatial ? (!capped && one_auto_axis) : capped;
+        if (!valid) {
             throw std::invalid_argument("hybrid needs --grid-limit in 1d or one auto axis in 2d");
         }
     }
     bound(dims.z, 1, "gridDim.z");
     if (choice.mode == GridMode::manual) {
         bound(dims.x, device.grid.x, "gridDim.x");
-        bound(dims.y, p.spatial ? device.grid.y : 1, "gridDim.y");
+        bound(dims.y, spatial ? device.grid.y : 1, "gridDim.y");
     }
-    if (!p.spatial && dims.y != 1) {
+    if (!spatial && dims.y != 1) {
         throw std::invalid_argument("gridDim.y must be 1 for 1d traversal");
     }
+}
 
-    const auto axis = [&](std::uint64_t extent, std::uint64_t block, unsigned requested,
-                          unsigned limit, const char* field) {
-        if (!automatic && !capped && requested) {
+// An automatic axis normally launches one block per tile. A manual axis
+// keeps its requested count. Mapping::visit handles any remaining tiles.
+void resolve_grid(Launch& p, const GridChoice& choice, const DeviceLimits& device) {
+    validate_grid(choice, p.spatial, device);
+    p.mode = choice.mode;
+    p.mapping = make_mapping(p);
+    const auto axis = [&](std::uint64_t tiles, unsigned requested, unsigned limit, const char* field) {
+        if (choice.mode != GridMode::automatic && !choice.limit && requested) {
             bound(requested, limit, field);
             return requested;
         }
         if (!p.work_items) return 0U;
-        const auto count = ceil_div(extent, block);
-        p.limited_grid |= count > limit;
-        return static_cast<unsigned>(std::min<std::uint64_t>(count, limit));
+        p.limited_grid |= tiles > limit;
+        return static_cast<unsigned>(std::min<std::uint64_t>(tiles, limit));
     };
-    const auto max_x = capped ? std::min(device.grid.x, choice.limit) : device.grid.x;
-    const auto& t = p.tuning;
-    const auto span_x = t.tile_width ? t.tile_width : checked_product(p.block.x, t.elements, "block coverage");
-    const auto span_y = t.tile_height ? t.tile_height : p.block.y;
-    p.grid.x = axis(p.spatial ? p.columns : p.work_items, span_x, dims.x, max_x, "gridDim.x");
-    p.grid.y = axis(p.spatial ? p.rows : 1, span_y, dims.y, device.grid.y, "gridDim.y");
+    const auto max_x = choice.limit ? std::min(device.grid.x, choice.limit) : device.grid.x;
+    p.grid.x = axis(p.mapping.tiles_x(), choice.dimensions.x, max_x, "gridDim.x");
+    p.grid.y = axis(p.mapping.tiles_y(), choice.dimensions.y, device.grid.y, "gridDim.y");
+    // Images narrower than four pixels have no complete RS group. Keep a
+    // report entry but never submit a kernel with a zero-sized grid.
     if (!p.work_items) {
         p.grid = {0, 0, 0};
         p.active_blocks_per_sm = 0;
@@ -134,9 +154,42 @@ void resolve_grid(Launch& p, const GridChoice& choice, const DeviceLimits& devic
     }
     p.blocks = checked_product(p.grid.x, p.grid.y, "blocks");
     p.threads = checked_product(p.blocks, p.threads_per_block, "launched threads");
-    if (t.aggregation == Aggregation::partial) {
+    if (p.tuning.aggregation == Aggregation::partial) {
         p.partial_bytes = checked_product(p.blocks, 256 * 8, "partial histogram bytes");
     }
+}
+
+void resolve_tuning(Launch& p, const ExecutionConfig& config, const DeviceLimits& device) {
+    const auto kernel = p.kernel;
+    p.tuning = config.tuning.at(static_cast<std::size_t>(kernel));
+    auto& t = p.tuning;
+    if (kernel == Kernel::histogram && t.aggregation == Aggregation::none) t.aggregation = Aggregation::block;
+    if ((kernel == Kernel::rs || kernel == Kernel::fidelity) && t.reduction == Reduction::none) {
+        t.reduction = Reduction::shuffle;
+    }
+    if ((t.aggregation == Aggregation::warp || t.reduction == Reduction::shuffle) &&
+        (device.warp_size != 32 || t.subgroup < 2 || t.subgroup > 32 || (t.subgroup & (t.subgroup - 1)))) {
+        throw std::invalid_argument("warp operations require 32 lanes and power-of-two subgroups");
+    }
+    if (!t.elements || !t.replicas || (t.tile_width == 0) != (t.tile_height == 0) ||
+        (t.tile_width && (!p.spatial || t.elements != 1)) || (kernel == Kernel::merge && p.spatial)) {
+        throw std::invalid_argument("invalid tile, replication or traversal settings");
+    }
+}
+
+// Theoretical residence on a single SM. A partial warp still occupies a
+// full slot. The launch size alone cannot tell us measured occupancy.
+void record_occupancy(Launch& p, const DeviceLimits& device) {
+    p.max_warps_per_sm = device.threads_per_sm / device.warp_size;
+    p.warps_per_block = p.threads_per_block / device.warp_size +
+                        (p.threads_per_block % device.warp_size != 0);
+    p.warps = checked_product(p.blocks, p.warps_per_block, "launched warps");
+    p.lane_fill = static_cast<double>(p.threads_per_block) /
+                  static_cast<double>(p.warps_per_block * device.warp_size);
+    const auto active = checked_product(p.active_blocks_per_sm, p.warps_per_block, "active warps");
+    if (active > p.max_warps_per_sm) throw std::invalid_argument("inconsistent occupancy query");
+    p.active_warps_per_sm = static_cast<unsigned>(active);
+    p.theoretical_occupancy = static_cast<double>(active) / p.max_warps_per_sm;
 }
 
 } // namespace
@@ -160,38 +213,19 @@ Launch resolve(const ExecutionConfig& config, Kernel kernel, std::uint64_t width
     p.kernel = kernel;
     p.limits = limits;
     p.spatial = local.spatial.value_or(base.spatial.value_or(false));
-    if (config.backend == "cuda-optimized") {
-        p.tuning = config.tuning.at(static_cast<std::size_t>(kernel));
-        auto& t = p.tuning;
-        if (kernel == Kernel::histogram && t.aggregation == Aggregation::none) t.aggregation = Aggregation::block;
-        if ((kernel == Kernel::rs || kernel == Kernel::fidelity) && t.reduction == Reduction::none) {
-            t.reduction = Reduction::shuffle;
-        }
-        if ((t.aggregation == Aggregation::warp || t.reduction == Reduction::shuffle) &&
-            (device.warp_size != 32 || t.subgroup < 2 || t.subgroup > 32 || (t.subgroup & (t.subgroup - 1)))) {
-            throw std::invalid_argument("warp operations require 32 lanes and power-of-two subgroups");
-        }
-        if (!t.elements || !t.replicas || (t.tile_width == 0) != (t.tile_height == 0) ||
-            (t.tile_width && (!p.spatial || t.elements != 1)) || (kernel == Kernel::merge && p.spatial)) {
-            throw std::invalid_argument("invalid tile, replication or traversal settings");
-        }
-    }
+    if (config.backend == "cuda-optimized") resolve_tuning(p, config, device);
+
+    // Per row, skip the last 0..3 pixels that cannot form a full RS group.
+    // Dividing after flattening would incorrectly join two adjacent rows.
     p.columns = kernel == Kernel::rs ? width / 4 : width;
     p.rows = height;
     p.work_items = checked_product(p.columns, p.rows, "work items");
+
+    // Order matters. Resource limits may change the block size, which in
+    // turn changes tile coverage and therefore the automatic grid.
     resolve_block(p, local.block ? local.block : base.block, device, resident_blocks);
-    p.reduced_block = p.automatic_block &&
-                      (p.spatial ? (p.block.x != 16 || p.block.y != 16) : p.block.x != 256);
     resolve_grid(p, local.grid.value_or(base.grid.value_or(GridChoice{})), device);
-    p.max_warps_per_sm = device.threads_per_sm / device.warp_size;
-    p.warps_per_block = ceil_div(p.threads_per_block, device.warp_size);
-    p.warps = checked_product(p.blocks, p.warps_per_block, "launched warps");
-    p.lane_fill = static_cast<double>(p.threads_per_block) /
-                  static_cast<double>(p.warps_per_block * device.warp_size);
-    const auto active = checked_product(p.active_blocks_per_sm, p.warps_per_block, "active warps");
-    if (active > p.max_warps_per_sm) throw std::invalid_argument("inconsistent occupancy query");
-    p.active_warps_per_sm = static_cast<unsigned>(active);
-    p.theoretical_occupancy = static_cast<double>(active) / p.max_warps_per_sm;
+    record_occupancy(p, device);
     return p;
 } catch (const std::exception& e) {
     throw InvalidLaunch("device " + std::to_string(config.device) + ", kernel " +

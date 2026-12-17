@@ -8,11 +8,16 @@ using naive::Count;
 using naive::Pixel;
 using execution::Mapping;
 
+// Linear thread number inside this block, used for cooperative operations.
+// For a 16 x 16 block, threads (0,0) through (15,1) form the first warp.
 __device__ inline unsigned rank() { return threadIdx.y * blockDim.x + threadIdx.x; }
 __device__ inline unsigned size() { return blockDim.x * blockDim.y; }
 
 template<class Visit>
 __device__ inline void traverse(Mapping work, Visit fn) {
+    // CUDA supplies four coordinate pairs. Mapping::visit uses the first
+    // two to select this block's tiles and the last two to assign items.
+    // See include/stegano/execution/traversal.hpp for the two loops.
     work.visit(blockIdx.x, blockIdx.y, gridDim.x, gridDim.y,
                threadIdx.x, threadIdx.y, blockDim.x, blockDim.y, fn);
 }
@@ -60,12 +65,17 @@ __global__ void shared_histogram(Mapping work, const Pixel* data, Count* bins, C
                                  unsigned replicas, unsigned pitch) {
     extern __shared__ Count hist[];
     const unsigned tid = rank();
+    // All threads cooperate to clear the block's replicas, even when the
+    // tile only partly overlaps the image. No early return before a barrier.
     for (unsigned i = tid; i < replicas * pitch; i += size()) hist[i] = 0;
     __syncthreads();
+    // pitch includes padding. A pixel value still selects one of 256 bins.
     Count* local = hist + (tid % replicas) * pitch;
     traverse(work, [&](Count i) { atomicAdd(local + data[i], 1ULL); });
     __syncthreads();
 
+    // After counting, divide the bins among the threads. Each bin gets one
+    // writer per block, either into a private row or via a global atomic.
     const Count block = Count(blockIdx.y) * gridDim.x + blockIdx.x;
     for (unsigned bin = tid; bin < 256; bin += size()) {
         Count total = 0;
@@ -170,10 +180,14 @@ __global__ void rs(Mapping work, const Pixel* data, Count width, Count* counts,
     Count values[12]{};
     const Count groups = width / 4;
     traverse(work, [&](Count i) {
+        // i counts groups, not bytes. Convert back to a full image row,
+        // skipping trailing pixels before starting the next group row.
         const auto* v = data + (i / groups) * width + (i % groups) * 4;
         observe(values, v[0], v[1], v[2], v[3]);
         observe(values + 6, v[0] ^ 1, v[1] ^ 1, v[2] ^ 1, v[3] ^ 1);
     });
+    // A thread can visit zero, one or several groups. Reduce only after
+    // every thread has finished its local counts, including idle threads.
     reduce(values, counts, method, subgroup);
 }
 

@@ -146,10 +146,14 @@ void parse_optimization(Options& pending, ExecutionConfig& config, Operation ope
 }
 
 Bands partition(std::uint64_t height, const MemoryConfig& m, unsigned copy_engines) {
+    // Host-level partitioning happens before choosing CUDA blocks. A band
+    // contains complete rows so even RS groups keep their original neighbours.
     validate_memory(m);
     if (m.overlap && !copy_engines) throw InvalidLaunch("overlap requires device copy engines");
     if (m.streams > height) throw InvalidLaunch("each stream needs at least one complete row");
     if (m.chunk_rows) {
+        // Explicit height limit. The final band can be shorter. If there are
+        // more bands than streams, execute() reuses each stream in later waves.
         const auto full = height / m.chunk_rows;
         const auto tail = height % m.chunk_rows;
         const auto count = full + (tail != 0);
@@ -157,6 +161,8 @@ Bands partition(std::uint64_t height, const MemoryConfig& m, unsigned copy_engin
         if (!full) return {1, height, 1, 0};
         return {count, m.chunk_rows, full, tail};
     }
+    // Otherwise distribute the rows evenly, one band per stream. Give the
+    // first few streams one extra row (e.g. 11 rows over 3 -> 4, 4, 3).
     const auto small = height / m.streams;
     const auto extra = height % m.streams;
     if (!extra) return {m.streams, small, m.streams, 0};

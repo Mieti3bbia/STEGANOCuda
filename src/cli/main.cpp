@@ -91,6 +91,8 @@ Options parse(std::string_view command, int argc, char** argv) {
         }
     }
 
+    // Keep the command line intact for the execution report. Consume file
+    // and experiment options here, leaving only backend settings for parse_config.
     auto pending = opts.requested;
     const auto take = [&](const char* key, bool required = false) {
         auto node = pending.extract(key);
@@ -229,6 +231,8 @@ int run(int argc, char** argv) {
         return 0;
     }
     if (command == "analyze") {
+        // Entry point for the Colab image notebook. The selected backend
+        // owns the work distribution. The CLI only publishes completed results.
         const auto result = application::AnalysisService::analyze(image, *backend);
         publish(opts, command, *backend, image, std::nullopt, "ok", [&] {
             emit(io::ReportWriter::render(result, opts.input, opts.format), opts.output);

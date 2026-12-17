@@ -155,12 +155,15 @@ private:
 domain::RawAnalysis CudaBackend::analyze_raw(const Image& image) {
     const auto n = valid_pixels(image);
     start();
-    constexpr std::size_t bins = 256;
-    std::array<Count, bins + 4 * 3> values{};
+    gpu::AnalysisCounters values{};
     if (optimized()) {
+        // M05 splits the image into row bands inside gpu::execute. All
+        // streams finish and their counts are combined before we return.
         values = gpu::execute({Operation::analyze, image.width(), image.height(), image.pixels().data()},
                               config_, run_, workspace_);
     } else {
+        // M04 operates on the entire image. Both launches use the same
+        // planner as M05 but update global counters directly.
         const auto hist = plan(Kernel::histogram, naive::histogram, image);
         const auto groups = plan(Kernel::rs, naive::rs, image);
         budget(checked_sum(n, values.size() * sizeof(Count), "analysis allocation"));
@@ -182,7 +185,7 @@ domain::RawAnalysis CudaBackend::analyze_raw(const Image& image) {
         completed(hist.kernel);
         if (groups.work_items) {
             naive::rs<<<dimensions(groups.grid), dimensions(groups.block)>>>(
-                work(groups), pixels.get(), image.width(), counters.get() + bins);
+                work(groups), pixels.get(), image.width(), counters.get() + gpu::histogram_bins);
             events.mark(gpu::kernels_end);
             completed(groups.kernel);
         }
@@ -195,13 +198,16 @@ domain::RawAnalysis CudaBackend::analyze_raw(const Image& image) {
     }
 
     domain::RawAnalysis raw;
-    std::copy_n(values.data(), bins, raw.histogram.begin());
+    // Both paths use the same buffer layout. Reconstruct the named fields
+    // once, before AnalysisService compares them with the CPU reference.
+    std::copy_n(values.data(), gpu::histogram_bins, raw.histogram.begin());
     const auto triple = [&](unsigned offset) {
-        const auto* v = values.data() + bins + offset;
+        const auto* v = values.data() + gpu::histogram_bins + offset;
         return domain::RsTally{v[0], v[1], v[2]};
     };
     finish();
-    raw.rs = {(image.width() / 4) * image.height(), triple(0), triple(3), triple(6), triple(9)};
+    raw.rs = {(image.width() / domain::RsCounts::group_width) * image.height(),
+              triple(0), triple(3), triple(6), triple(9)};
     return raw;
 }
 

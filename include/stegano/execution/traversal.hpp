@@ -10,6 +10,10 @@
 
 namespace stegano::execution {
 
+// Iterate over one worker's coordinates, moving right first. x0 remembers
+// the worker's first column so that the next row starts at the same offset.
+// The naive kernels use image coordinates directly. Mapping below uses the
+// same iteration twice, once for blocks and once for threads inside a block.
 struct WorkCursor {
     using Index = unsigned long long;
     Index columns, rows, x0, x, y, stride_x, stride_y;
@@ -28,24 +32,38 @@ struct WorkCursor {
     }
 };
 
-// Grid coordinates own disjoint tiles, then block coordinates own disjoint
-// samples inside each clipped tile. For linear launches rows is one.
+// A tile is one rectangular region of work. Its size can differ from the
+// thread block (explicit tiling or multiple elements per thread). The grid
+// may also be smaller or larger than the number of tiles.
 struct Mapping {
     using Index = WorkCursor::Index;
     Index columns, rows, tile_width, tile_height;
 
+    // Round up without adding tile_size - 1 to a potentially large extent.
+    // resolve_grid() on the host and visit() on the GPU count the same tiles.
+    STEGANO_HD Index tiles_x() const { return columns / tile_width + (columns % tile_width != 0); }
+    STEGANO_HD Index tiles_y() const { return rows / tile_height + (rows % tile_height != 0); }
+
     template<class Visit>
     STEGANO_HD void visit(unsigned bx, unsigned by, unsigned gx, unsigned gy,
                           unsigned tx, unsigned ty, unsigned dx, unsigned dy, Visit fn) const {
-        const Index nx = columns / tile_width + (columns % tile_width != 0);
-        const Index ny = rows / tile_height + (rows % tile_height != 0);
-        for (WorkCursor tile{nx, ny, bx, bx, by, gx, gy}; tile.valid(); tile.advance()) {
-            const auto x = tile.x * tile_width;
-            const auto y = tile.y * tile_height;
-            const auto w = columns - x < tile_width ? columns - x : tile_width;
-            const auto h = rows - y < tile_height ? rows - y : tile_height;
-            for (WorkCursor item{w, h, tx, tx, ty, dx, dy}; item.valid(); item.advance()) {
-                fn((y + item.y) * columns + x + item.x);
+        // 1. Block (bx, by) owns tiles (bx + i*gx, by + j*gy). With a
+        //    smaller manual grid the same block visits several regions.
+        WorkCursor tile{tiles_x(), tiles_y(), bx, bx, by, gx, gy};
+        for (; tile.valid(); tile.advance()) {
+            const auto left = tile.x * tile_width;
+            const auto top = tile.y * tile_height;
+
+            // 2. Clip the last column and row of tiles to the work domain.
+            //    An idle thread skips fn but still reaches kernel barriers.
+            const auto width = columns - left < tile_width ? columns - left : tile_width;
+            const auto height = rows - top < tile_height ? rows - top : tile_height;
+
+            // 3. Thread (tx, ty) visits positions spaced by blockDim (dx, dy).
+            //    The callback receives a row-major pixel or group index.
+            WorkCursor item{width, height, tx, tx, ty, dx, dy};
+            for (; item.valid(); item.advance()) {
+                fn((top + item.y) * columns + left + item.x);
             }
         }
     }

@@ -18,6 +18,9 @@ struct Fidelity {
 };
 
 __device__ inline execution::WorkCursor cursor(Domain work) {
+    // Direct grid-stride traversal. The first item is the thread's global
+    // coordinate, and the next is one whole grid away on the same axis.
+    // The optimized path applies the same idea to tiles in Mapping::visit.
     const Count x = Count(blockIdx.x) * blockDim.x + threadIdx.x;
     const Count y = Count(blockIdx.y) * blockDim.y + threadIdx.y;
     return {work.spatial ? work.columns : work.columns * work.rows,
@@ -53,6 +56,8 @@ __device__ inline void observe(Count* counts, int a, int b, int c, int d) {
 }
 
 __global__ void rs(Domain groups, const Pixel* data, Count width, Count* counts) {
+    // groups.columns is floor(width / 4), but successive pixel rows are
+    // still separated by width bytes. Never form a group across two rows.
     for (auto item = cursor(groups); item.valid(); item.advance()) {
         const auto i = item.index();
         const auto* v = data + (i / groups.columns) * width + (i % groups.columns) * 4;

@@ -161,6 +161,8 @@ ExecutionConfig parse_config(const Options& options, Operation operation) {
         config.device = static_cast<int>(unsigned_value(key.mapped(), "--device",
                                          std::numeric_limits<int>::max(), true));
     }
+    // Parse the common launch policy once, then the active per-kernel
+    // overrides (e.g. --rs-block-dim). resolve() later checks device limits.
     config.defaults = scope(pending, "--");
     for (auto k : {Kernel::histogram, Kernel::rs, Kernel::fixture, Kernel::fidelity}) {
         if (active(k, operation)) {
