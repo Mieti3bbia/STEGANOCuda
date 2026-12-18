@@ -6,6 +6,10 @@ namespace stegano::compute {
 
 #ifdef STEGANO_CUDA
 std::unique_ptr<IComputeBackend> make_cuda_backend(const execution::ExecutionConfig& config);
+#else
+std::vector<execution::DeviceIdentity> visible_devices() {
+    throw std::invalid_argument("CUDA batch unavailable in this CPU-only build. Configure with STEGANO_ENABLE_CUDA=ON");
+}
 #endif
 
 std::unique_ptr<IComputeBackend> make_backend(std::string_view name) {

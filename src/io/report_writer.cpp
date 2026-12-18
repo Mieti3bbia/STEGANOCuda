@@ -66,7 +66,9 @@ void number(std::ostream& out, std::optional<double> value, const char* missing)
     }
 }
 
-void analysis_json(JsonObject& out, const AnalysisResult& r, std::string_view source) {
+} // namespace
+
+void detail::analysis_json(JsonObject& out, const domain::AnalysisResult& r, std::string_view source) {
     out.field("schema", "steganocuda.analysis.v1");
     out.field("source", source);
     out.field("backend", r.backend);
@@ -108,6 +110,8 @@ void analysis_json(JsonObject& out, const AnalysisResult& r, std::string_view so
     });
     out.field("limitations", limitations);
 }
+
+namespace {
 
 void analysis_text(std::ostream& out, const AnalysisResult& r, const std::string& source) {
     const auto& chi = r.chi_square;

@@ -7,7 +7,7 @@
 
 namespace stegano::domain {
 
-Image synthetic_matrix(const MatrixConfig& config) {
+void validate_matrix(const MatrixConfig& config) {
     const auto& d = config.distribution;
     const bool random = d == "uniform" || d == "binary" || d == "skewed";
     if (!random && d != "constant" && d != "checkerboard" && d != "gradient") {
@@ -21,12 +21,20 @@ Image synthetic_matrix(const MatrixConfig& config) {
     }
 
     const auto width = config.width;
-    const auto n = Image::checked_pixel_count(width, config.height);
+    const auto pixels = Image::checked_pixel_count(width, config.height);
+    if (pixels > Image::Pixels{}.max_size()) throw std::length_error("matrix exceeds supported buffer size");
     if (d == "gradient" && width - 1 > std::numeric_limits<std::uint64_t>::max() / 255) {
         throw std::overflow_error("gradient numerator overflow");
     }
+}
+
+Image synthetic_matrix(const MatrixConfig& config) {
+    validate_matrix(config);
+    const auto& d = config.distribution;
+    const auto width = config.width;
+    const auto n = width * config.height; // Checked before allocation in validate_matrix().
     Image::Pixels pixels(n, config.intensity.value_or(0));
-    if (random) {
+    if (config.seed) {
         std::mt19937_64 engine(*config.seed);
         for (auto& sample : pixels) {
             const auto word = engine();

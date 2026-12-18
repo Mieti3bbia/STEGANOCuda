@@ -15,4 +15,20 @@ domain::AnalysisResult AnalysisService::analyze(const domain::Image& image,
         });
 }
 
+std::vector<domain::AnalysisResult> AnalysisService::analyze_packed(
+    const std::vector<domain::Image>& images, compute::IComputeBackend& backend) {
+    auto raw = backend.analyze_packed(images);
+    if (raw.size() != images.size()) throw std::logic_error("incomplete CUDA batch");
+    auto reference = compute::make_backend("cpu");
+    std::vector<domain::AnalysisResult> results;
+    results.reserve(images.size());
+    for (std::size_t i = 0; i < images.size(); ++i) {
+        const auto& image = images[i];
+        statistics::require_agreement(reference->analyze_raw(image), raw[i]);
+        results.push_back(statistics::StatisticsInterpreter::interpret(
+            image.width(), image.height(), std::string(backend.name()), std::move(raw[i])));
+    }
+    return results;
+}
+
 } // namespace stegano::application

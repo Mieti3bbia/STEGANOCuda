@@ -5,6 +5,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
 endif()
 
 project(SteganoCUDA LANGUAGES CXX)
+find_package(Threads REQUIRED)
 
 option(STEGANO_ENABLE_CUDA "Enable CUDA support" OFF)
 
@@ -31,7 +32,7 @@ endif()
 add_library(stegano_domain STATIC src/domain/image.cpp src/domain/fixture.cpp src/domain/matrix.cpp)
 target_include_directories(stegano_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
-add_library(stegano_execution STATIC src/execution/config.cpp src/execution/launch.cpp
+add_library(stegano_execution STATIC src/execution/config.cpp src/execution/batch.cpp src/execution/launch.cpp
                                     src/execution/optimization.cpp src/execution/performance.cpp)
 target_include_directories(stegano_execution PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
@@ -40,11 +41,13 @@ add_library(stegano_io STATIC
     src/io/fixture_files.cpp
     src/io/report_writer.cpp
     src/io/execution_report.cpp
+    src/io/batch_report.cpp
     src/io/write_new.cpp)
 target_link_libraries(stegano_io PUBLIC stegano_domain stegano_execution)
 
 add_library(stegano_analysis STATIC
     src/application/analysis_service.cpp
+    src/application/batch_executor.cpp
     src/application/fixture_service.cpp
     src/compute/backend_factory.cpp
     src/compute/cpu/cpu_serial_backend.cpp
@@ -52,7 +55,7 @@ add_library(stegano_analysis STATIC
     src/statistics/result_comparator.cpp
     src/statistics/statistics_interpreter.cpp
     src/statistics/fidelity.cpp)
-target_link_libraries(stegano_analysis PUBLIC stegano_domain stegano_execution)
+target_link_libraries(stegano_analysis PUBLIC stegano_domain stegano_execution PRIVATE stegano_io Threads::Threads)
 if(STEGANO_ENABLE_CUDA)
     target_sources(stegano_analysis PRIVATE src/compute/cuda/cuda_backend.cu)
     target_compile_definitions(stegano_analysis PUBLIC STEGANO_CUDA=1)
@@ -115,6 +118,8 @@ add_unit(execution.matrix matrix stegano_analysis)
 add_unit(execution.optimization optimization stegano_execution)
 add_unit(execution.performance performance stegano_analysis stegano_io)
 add_cli_test(execution execution_cli)
+add_unit(execution.batch batch stegano_analysis)
+add_cli_test(batch batch_cli)
 
 if(STEGANO_ENABLE_CUDA)
     add_executable(stegano_cuda_smoke tests/integration/cuda_smoke.cu)
@@ -129,6 +134,8 @@ if(STEGANO_ENABLE_CUDA)
 
     add_cuda_test(agreement backend_agreement)
     add_cuda_test(optimized optimized)
-    set_tests_properties(build.cuda cuda.agreement cuda.optimized PROPERTIES
+    add_cuda_test(batch batch_cuda)
+    add_test(NAME cuda.multi_gpu COMMAND test_batch_cuda "${fixtures}" multi)
+    set_tests_properties(build.cuda cuda.agreement cuda.optimized cuda.batch cuda.multi_gpu PROPERTIES
         LABELS "cuda" SKIP_RETURN_CODE 77)
 endif()

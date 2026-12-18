@@ -22,6 +22,15 @@ using naive::Pixel;
 using gpu::check;
 using gpu::dimensions;
 
+std::string uuid_of(const cudaDeviceProp& p) {
+    std::ostringstream uuid;
+    uuid << std::hex << std::setfill('0');
+    for (unsigned char byte : p.uuid.bytes) {
+        uuid << std::setw(2) << static_cast<unsigned>(byte);
+    }
+    return uuid.str();
+}
+
 DeviceRun discover(int ordinal) {
     DeviceRun result;
     result.ordinal = ordinal;
@@ -37,12 +46,7 @@ DeviceRun discover(int ordinal) {
     result.major = p.major;
     result.minor = p.minor;
     result.sm_count = p.multiProcessorCount;
-    std::ostringstream uuid;
-    uuid << std::hex << std::setfill('0');
-    for (unsigned char byte : p.uuid.bytes) {
-        uuid << std::setw(2) << static_cast<unsigned>(byte);
-    }
-    result.uuid = uuid.str();
+    result.uuid = uuid_of(p);
     check(cudaDriverGetVersion(&result.driver), "cudaDriverGetVersion");
     check(cudaRuntimeGetVersion(&result.runtime), "cudaRuntimeGetVersion");
     result.toolkit = CUDART_VERSION;
@@ -111,6 +115,7 @@ public:
     const DeviceRun* device_run() const noexcept override { return &run_; }
 
     domain::RawAnalysis analyze_raw(const Image& image) override;
+    std::vector<domain::RawAnalysis> analyze_packed(const std::vector<Image>& images) override;
     Image generate_fixture(const Image& cover, domain::FixtureConfig config) override;
     domain::RawFidelity verify_fixture(const Image& cover, const Image& test,
                                        domain::FixtureConfig config) override;
@@ -151,6 +156,20 @@ private:
     gpu::Workspace workspace_;
     gpu::Clock::time_point started_;
 };
+
+domain::RawAnalysis unpack(const gpu::AnalysisCounters& values, const Image& image) {
+    domain::RawAnalysis raw;
+    // Both paths use the same buffer layout. Reconstruct the named fields
+    // once, before AnalysisService compares them with the CPU reference.
+    std::copy_n(values.data(), gpu::histogram_bins, raw.histogram.begin());
+    const auto triple = [&](unsigned offset) {
+        const auto* v = values.data() + gpu::histogram_bins + offset;
+        return domain::RsTally{v[0], v[1], v[2]};
+    };
+    raw.rs = {(image.width() / domain::RsCounts::group_width) * image.height(),
+              triple(0), triple(3), triple(6), triple(9)};
+    return raw;
+}
 
 domain::RawAnalysis CudaBackend::analyze_raw(const Image& image) {
     const auto n = valid_pixels(image);
@@ -197,18 +216,28 @@ domain::RawAnalysis CudaBackend::analyze_raw(const Image& image) {
         pixels.release();
     }
 
-    domain::RawAnalysis raw;
-    // Both paths use the same buffer layout. Reconstruct the named fields
-    // once, before AnalysisService compares them with the CPU reference.
-    std::copy_n(values.data(), gpu::histogram_bins, raw.histogram.begin());
-    const auto triple = [&](unsigned offset) {
-        const auto* v = values.data() + gpu::histogram_bins + offset;
-        return domain::RsTally{v[0], v[1], v[2]};
-    };
+    auto raw = unpack(values, image);
     finish();
-    raw.rs = {(image.width() / domain::RsCounts::group_width) * image.height(),
-              triple(0), triple(3), triple(6), triple(9)};
     return raw;
+}
+
+std::vector<domain::RawAnalysis> CudaBackend::analyze_packed(const std::vector<Image>& images) {
+    if (!optimized() || images.empty() || config_.memory.streams != 1 ||
+        config_.memory.chunk_rows || config_.memory.asynchronous) {
+        throw InvalidLaunch("batched transfers require cuda-optimized, one synchronous stream and whole images");
+    }
+    start();
+    std::vector<gpu::Job> jobs;
+    for (const auto& image : images) {
+        valid_pixels(image);
+        jobs.push_back({Operation::analyze, image.width(), image.height(), image.pixels().data()});
+    }
+    const auto values = gpu::execute_packed(jobs, config_, run_, workspace_);
+    std::vector<domain::RawAnalysis> results;
+    results.reserve(images.size());
+    for (std::size_t i = 0; i < images.size(); ++i) results.push_back(unpack(values.at(i), images[i]));
+    finish();
+    return results;
 }
 
 Image CudaBackend::generate_fixture(const Image& cover, domain::FixtureConfig config) {
@@ -300,6 +329,24 @@ domain::RawFidelity CudaBackend::verify_fixture(const Image& cover, const Image&
 }
 
 } // namespace
+
+std::vector<execution::DeviceIdentity> visible_devices() {
+    int count{};
+    const auto status = cudaGetDeviceCount(&count);
+    if (status == cudaErrorNoDevice) return {};
+    gpu::check(status, "discover visible CUDA devices");
+    std::vector<execution::DeviceIdentity> devices;
+    for (int id = 0; id < count; ++id) {
+        cudaDeviceProp p{};
+        char pci[32]{};
+        int mode{};
+        gpu::check(cudaGetDeviceProperties(&p, id), "query CUDA device identity");
+        gpu::check(cudaDeviceGetPCIBusId(pci, sizeof(pci), id), "query CUDA PCI address");
+        gpu::check(cudaDeviceGetAttribute(&mode, cudaDevAttrComputeMode, id), "query CUDA compute mode");
+        devices.push_back({uuid_of(p), pci, mode != cudaComputeModeProhibited});
+    }
+    return devices;
+}
 
 std::unique_ptr<IComputeBackend> make_cuda_backend(const ExecutionConfig& config) {
     return std::make_unique<CudaBackend>(config);

@@ -154,6 +154,14 @@ std::vector<Kernel> primary_kernels(Operation operation) {
 
 } // namespace
 
+// Validate the inherited shapes even if a device later replaces a whole
+// block/grid. A conflicting pair of aliases at one scope is still an error.
+void validate_batch_shapes(Options options) {
+    for (const auto* prefix : {"--", "--histogram-", "--rs-", "--merge-"}) {
+        scope(options, prefix);
+    }
+}
+
 void parse_optimization(const Options& source, Options& pending, ExecutionConfig& config,
                         const std::vector<Kernel>& kernels);
 

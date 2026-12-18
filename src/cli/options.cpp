@@ -1,4 +1,5 @@
 #include "options.hpp"
+#include "stegano/compute/compute_backend.hpp"
 
 #include <limits>
 #include <stdexcept>
@@ -16,6 +17,16 @@ std::string_view usage() {
         "  steganocuda generate --input COVER --output NEW_PGM --manifest NEW_JSON\n"
         "                       --rate BPP --seed UINT32\n"
         "  steganocuda verify --cover COVER --input TEST --manifest JSON [--output NEW_FILE]\n"
+        "  steganocuda batch (--input-dir DIR | --input-list FILE | --synthetic KIND --width W --height H\n"
+        "                    --matrix-count N [--seed UINT32 | --intensity BYTE]) [--batch-size N]\n"
+        "                    [--backend NAME] [--schedule contiguous|round-robin] [--output NEW_FILE]\n"
+        "  Batch writes consolidated JSON by default. A list uses one PGM path per line.\n"
+#ifdef STEGANO_CUDA
+        "  CUDA batch: [--devices ID[,ID...]] [--gpu-count N] [--images-per-device N[,N...]]\n"
+        "  Device overrides use --device-ID-option, e.g. --device-1-rs-block-dim 8,4.\n"
+        "  cuda-optimized batch also supports --transfer-strategy batched (one stream).\n"
+#endif
+        "  Timing and execution-output options below apply to single-image commands.\n"
         "Compute options: [--format text|json] [--execution-output NEW_JSON]\n"
         "  [--warmup 1..100] [--repetitions 10..1000] for CPU and selected backend.\n"
         "  --execution-output enables timing (1 warmup, 10 measured by default).\n"
@@ -56,7 +67,7 @@ std::optional<Operation> operation_for(std::string_view command) {
     if (command == "analyze") return Operation::analyze;
     if (command == "generate") return Operation::generate;
     if (command == "verify") return Operation::verify;
-    if (command == "info" || command == "copy") return std::nullopt;
+    if (command == "info" || command == "copy" || command == "batch") return std::nullopt;
     throw std::invalid_argument("unknown command");
 }
 
@@ -106,6 +117,32 @@ io::ReportFormat parse_format(const std::string& value, bool report_to_file) {
     throw std::invalid_argument("select text or json for --format");
 }
 
+void parse_batch(execution::Options& flags, Options& opts) {
+    using application::ImageJob;
+    const auto directory = take(flags, "--input-dir");
+    const auto list = take(flags, "--input-list");
+    const bool synthetic = flags.count("--synthetic") != 0;
+    if ((!directory.empty() + !list.empty() + synthetic) != 1) {
+        throw std::invalid_argument("batch requires exactly one of --input-dir, --input-list or --synthetic");
+    }
+    const auto count = take(flags, "--matrix-count", synthetic);
+    const auto n = count.empty() ? 0 : static_cast<std::size_t>(unsigned_value(count, "--matrix-count", SIZE_MAX));
+    if (synthetic) {
+        opts.jobs = ImageJob::synthetic(parse_matrix(flags), n);
+    } else {
+        opts.jobs = ImageJob::files(directory.empty() ? list : directory, !directory.empty());
+        if (n && n != opts.jobs.size()) throw std::invalid_argument("--matrix-count disagrees with input collection");
+    }
+    opts.output = take(flags, "--output");
+    opts.format = parse_format(take(flags, "--format"), true);
+    std::vector<execution::DeviceIdentity> devices;
+    if (const auto it = flags.find("--backend"); it != flags.end() &&
+        (it->second == "cuda-naive" || it->second == "cuda-optimized")) {
+        devices = compute::visible_devices();
+    }
+    opts.batch = execution::plan_batch(std::move(flags), opts.jobs.size(), devices);
+}
+
 // No timing request and an explicit single run both bypass the measurement
 // loop. Only the latter may have an execution record with performance: null.
 std::optional<execution::Performance> parse_timing(execution::Options& flags, const Options& opts) {
@@ -139,6 +176,10 @@ Options parse(int argc, char** argv) {
     opts.requested = read_flags(argc, argv);
     // Keep requested intact for the report. Only backend flags should reach parse_config.
     auto flags = opts.requested;
+    if (opts.command == "batch") {
+        parse_batch(flags, opts);
+        return opts;
+    }
     if (operation == Operation::analyze && flags.count("--synthetic")) {
         opts.matrix = parse_matrix(flags);
         opts.input = "synthetic-" + opts.matrix->distribution;

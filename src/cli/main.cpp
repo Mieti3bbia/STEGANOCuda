@@ -134,6 +134,12 @@ int run(int argc, char** argv) {
         return usage_error(error.what());
     }
 
+    if (opts.batch) {
+        const auto result = application::BatchExecutor::run(*opts.batch, opts.jobs);
+        emit(io::ReportWriter::batch(*opts.batch, opts.jobs, result, opts.requested, opts.format), opts.output);
+        return result.ok() ? 0 : 3;
+    }
+
     // File and reference errors have distinct exit codes from CLI errors.
     const auto image = synthetic ? std::move(*synthetic) : io::PgmCodec::read(opts.input);
     if (!backend) return inspect(opts, image);

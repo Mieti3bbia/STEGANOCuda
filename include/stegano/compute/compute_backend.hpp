@@ -2,7 +2,7 @@
 
 #include "stegano/domain/analysis.hpp"
 #include "stegano/domain/fixture.hpp"
-#include "stegano/execution/config.hpp"
+#include "stegano/execution/batch.hpp"
 
 #include <memory>
 #include <string_view>
@@ -16,6 +16,11 @@ public:
     virtual const execution::DeviceRun* device_run() const noexcept { return nullptr; }
     // Synchronous boundary. Counts are complete and available on the host.
     virtual domain::RawAnalysis analyze_raw(const domain::Image& image) = 0;
+    // Explicit capability of cuda-optimized. A requested packed transfer
+    // must never silently become a sequence of ordinary uploads.
+    virtual std::vector<domain::RawAnalysis> analyze_packed(const std::vector<domain::Image>&) {
+        throw std::invalid_argument("batched transfers require cuda-optimized");
+    }
     virtual domain::Image generate_fixture(const domain::Image& cover,
                                             domain::FixtureConfig config) = 0;
     virtual domain::RawFidelity verify_fixture(const domain::Image& cover, const domain::Image& test,
@@ -24,5 +29,6 @@ public:
 
 std::unique_ptr<IComputeBackend> make_backend(std::string_view name);
 std::unique_ptr<IComputeBackend> make_backend(const execution::ExecutionConfig& config);
+std::vector<execution::DeviceIdentity> visible_devices();
 
 } // namespace stegano::compute

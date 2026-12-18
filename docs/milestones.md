@@ -1,7 +1,9 @@
 # Milestone acceptance criteria
 
 **M04 and M05 passed independent single-GPU validation on 17 December 2026.**
-M06–M09 are planned. This document refines
+M06 [passed CPU and single-GPU validation](algorithm_traceability.md#m06-colab-validation)
+on 18 December 2026. Execution on two physical GPUs remains unverified.
+M07–M09 are planned. This document refines
 [the original sequence](../Documents/SteganoCUDA_Implementation_Context.md)
 §11 using the [execution configuration architecture](execution_configuration.md)
 and the [specification](../Documents/SteganoCUDA_Project_Specification.pdf)
@@ -17,7 +19,7 @@ validated implementation are separate kinds of evidence.
 | [M04](#m04-naive-cuda) · FR05 | One physical GPU | [15 CPU and two CUDA tests passed on Colab](algorithm_traceability.md#m04-colab-validation) |
 | [M05](#m05-optimized-cuda) · FR06 | Optimized kernels and transfers | [16 CPU and three CUDA tests passed on Colab](algorithm_traceability.md#m05-colab-validation) with agreement across all three backends. |
 | [Performance](#single-input-measurements-after-m05) · FR08 subset | Single-input timing and work distribution | [17 CPU and three CUDA tests passed on Colab](algorithm_traceability.md#performance-colab-validation) with paired speedups verified for both CUDA backends. |
-| [M06](#m06-multi-gpu-execution) · FR07 | Static distribution of independent images | Complete, unique, ordered jobs and physical device evidence |
+| [M06](#m06-multi-gpu-execution) · FR07 | Static distribution of independent images | [19 CPU and four CUDA tests passed on one Tesla T4](algorithm_traceability.md#m06-colab-validation). Only `cuda.multi_gpu` was skipped. |
 | [M07](#m07-benchmarking) · FR08 | Controlled parameter sweeps | Reproducible, bounded comparisons with raw observations and export |
 | [M08A](#m08a-cpu-threading-and-scheduling) · FR09 and FR11 | CPU threading and scheduling | Equivalent results, measured worker loads and stable ordering |
 | [M08B](#m08b-gpu-workload-distribution-and-dynamic-scheduling) · Paper focus | Static and dynamic tile assignment on one GPU | Exact coverage, measured assignments and controlled performance comparisons |
@@ -181,7 +183,11 @@ arithmetic and recorded slowdowns. Full parameter sweeps follow in M07.
 
 ## M06 multi-GPU execution
 
-**Planned.** [Lecture 10–11, slide 37](../References/Lectures%20Slides/Lecture%2010-11.pdf#page=37)
+**Implemented and verified on CPU and one GPU.** The seven-image batch
+matched the serial reference. Concurrent execution on distinct physical GPUs
+remains unverified. See the [batch controls](execution_configuration.md#m06-image-batches)
+and [Colab checks](colab_workflow.md#validate-m06-on-colab).
+[Lecture 10–11, slide 37](../References/Lectures%20Slides/Lecture%2010-11.pdf#page=37)
 requires multi-GPU code even when Colab exposes only one GPU. M06 distributes
 whole images across devices. Scheduling tiles within one GPU is a separate
 experiment.

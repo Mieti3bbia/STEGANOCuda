@@ -10,6 +10,8 @@ public:
     static domain::AnalysisResult analyze(const domain::Image& image,
                                           compute::IComputeBackend& backend,
                                           execution::Performance* performance = nullptr);
+    static std::vector<domain::AnalysisResult> analyze_packed(const std::vector<domain::Image>& images,
+                                                              compute::IComputeBackend& backend);
 };
 
 } // namespace stegano::application

@@ -1,7 +1,7 @@
 # Execution configuration architecture
 
-**M04–M05 implementation and M06–M09 design.** Both builds support `cpu` and
-`cpu-serial`. The CUDA-enabled build supports `cuda-naive` and `cuda-optimized` on one device.
+**M04–M06 implementation and M07–M09 design.** Both builds support `cpu` and
+`cpu-serial`. The CUDA-enabled build supports `cuda-naive` and `cuda-optimized` on one device per worker.
 Independent [M04](algorithm_traceability.md#m04-colab-validation) and
 [M05](algorithm_traceability.md#m05-colab-validation) runs passed on one Tesla T4 each.
 See the [milestone acceptance criteria](milestones.md) for
@@ -114,8 +114,8 @@ flowchart LR
 | CUDA backend | Select the device before allocating a device-owned RAII workspace. Dispatch free kernels, check calls and launch errors, synchronize, check completion, copy results and release resources on the owning device. No silent CPU fallback. |
 | Application and reporting | Keep execution records alongside numerical results. Require raw agreement before accepting a score comparison. ReportWriter only serializes. Retain the M01–M03 command behavior and versioned report formats. Version any incompatible schema change. |
 
-M05 adds memory policies. Introduce device lists and scheduling with M06,
-benchmark configuration with M07 and CPU and GPU scheduling with M08A and M08B. Nest related
+M05 adds memory policies and M06 adds device lists and static scheduling.
+M07 covers benchmark configuration and M08A and M08B cover scheduling. Nest related
 values where they are used. A batch composes single-device workers. A single
 launch never spans devices.
 
@@ -139,7 +139,7 @@ launch never spans devices.
    value, applicable limit or conflict, and a corrective action.
 
 M04 and M05 implement application defaults, global CLI arguments and per-kernel
-CLI overrides. Device lists and configuration files remain future work.
+CLI overrides. M06 adds device overrides for batches. Configuration files remain planned.
 For example, in M07 a file with an RS block of `8,8` and a CLI global block of
 `16,8` gives both kernels `16,8`. Adding `--rs-block-dim 8,4` on that CLI
 changes only RS. A global `--threads-per-block 128` and global
@@ -386,7 +386,93 @@ record the measured and theoretical fractions together in `occupancy.json`,
 or explain missing access. A timeline is still required to establish actual
 copy/compute overlap. See the [experiment protocol](experiments.md).
 
-## Controls planned after M05
+## M06 image batches
+
+The [planner](../src/execution/batch.cpp) assigns whole images to workers.
+The [executor](../src/application/batch_executor.cpp) owns the threads.
+Each worker constructs and destroys its own backend on its host thread.
+The CUDA path selects its device before workspace construction, following
+[NVIDIA device management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html).
+There is no GPU-to-GPU transfer. The host checks ownership before starting
+threads and stores each result in the preallocated slot for its input ID.
+
+```mermaid
+sequenceDiagram
+    participant CLI
+    participant E as BatchExecutor
+    participant A as Worker GPU 0
+    participant B as Worker GPU 1
+    participant S as AnalysisService
+    CLI->>E: Plan and ordered inputs
+    Note over E,B: Three images, round-robin, two available slots
+    par Worker 0
+        E->>A: Assign IDs 0 and 2
+        A->>S: Analyze image 0
+        S-->>A: CPU-checked result 0
+        A->>S: Analyze image 2
+        S-->>A: CPU-checked result 2
+    and Worker 1
+        E->>B: Assign ID 1
+        B->>S: Analyze image 1
+        S-->>B: CPU-checked result 1
+    end
+    E->>E: Join all workers
+    E-->>CLI: Results in order 0, 1, 2
+```
+
+The service is stateless. The diagram shows ordinary transfers. Each CUDA
+analysis calls the serial reference on the same raster and must match its
+integer counts before the host interprets them.
+
+### Runtime controls
+
+| Selection | Contract |
+| --- | --- |
+| Source | Select one of `--input-dir DIR` (nonrecursive regular .pgm files, case-insensitive extension, sorted by UTF-8 path), `--input-list FILE` (one UTF-8 path per line, relative to the list, ignoring empty lines), or `--synthetic KIND` with M04 matrix options and `--matrix-count N`. Repeated paths retain separate IDs. Empty collections fail. A count supplied with files must agree. |
+| Synthetic images | Preassign random seed `seed + id` before dispatch. Reject unsigned 32-bit overflow. Deterministic patterns retain the same raster for each ID. |
+| Backend | `cpu` (default) or `cpu-serial` uses one worker. `cuda-naive` and `cuda-optimized` use the same variant on each selected device. |
+| Selection | `--devices 2,0` keeps the supplied order. `--gpu-count N` alone selects visible ordinals 0 through N−1. When combined, the two lengths must agree. `--device ID` is a single-device alternative. The default CUDA device is 0. |
+| Identity | Check inventory, compute mode, UUID and PCI bus address before dispatch. Reject repeated ordinals, missing or repeated identities, including logical instances at the same PCI address. Verify the backend UUID again inside its worker. Runtime ordinals can change with visibility settings. |
+| Ownership | `--schedule contiguous` (default, alias `static`) gives the first N mod P workers one extra image. `--images-per-device 2,0,5` supplies explicit contiguous quotas in device-list order. They must sum to N. `--schedule round-robin` assigns ID i to worker i mod P and rejects quotas. Idle workers are allowed. |
+| Capacity | `--batch-size B` (default 8) limits reserved image slots across **all** workers. A worker reserves a whole group before decoding, then releases it after processing. Job descriptors and ordered results remain in host memory, so total report memory grows with the collection. |
+| Device settings | Common options, kernel prefixes, then `--device-ID-option` and `--device-ID-kernel-option` apply in that order. ID is the CUDA ordinal. For example `--device-1-block-dim 16,8 --device-1-rs-block-dim 4,4`. An unselected ordinal or an incompatible effective launch is an error. The merge retains separate geometry. |
+| Transfers | Ordinary M04 or M05 transfers handle one image per worker at a time. `--transfer-strategy batched` uses the optimized backend, a single synchronous stream and complete images. It supports pageable or pinned staging and buffer reuse. Combining it with row chunks or multiple streams is invalid. |
+
+With A workers assigned at least one job, the packed group limit is
+`max(1, floor(B/A))`. The global capacity still applies if B is smaller
+than A. In [execute_packed](../src/compute/cuda/optimized_pipeline.cuh)
+one upload contains all valid rasters in a group. Separate launches retain
+each image's dimensions, RS row boundaries and private 268 counters. One
+scratch region sized for the largest partial histogram is reused in stream
+order. A single download returns the counters for the group. The final group
+may be smaller. No padding pixels are added to the scientific inputs.
+
+### Output and failure handling
+
+`batch` defaults to JSON on stdout and supports `--format text` or
+`--output NEW_FILE`. The [consolidated report](../src/io/batch_report.cpp)
+uses `steganocuda.batch.v1`. Its `requested` object records original flags.
+Each worker records its merged settings, planned and completed IDs,
+device identity, elapsed time and CUDA transfer groups. Each group's
+`effective.kernels` follows its image ID order. A successful job contains a
+standard analysis report. A failure carries a diagnostic and a null result.
+
+An unreadable image fails individually. An invalid launch rejects its transfer
+group before launch. A CUDA runtime or agreement failure stops that worker,
+marks its outstanding jobs and leaves other workers running. The CLI returns
+3 after publishing a partial or failed batch. Invalid selections return 2.
+I/O and other fatal errors return 1. No command replaces an existing report.
+
+`gpu_count` counts selected devices. `participating_gpu_count` counts devices
+with completed jobs. The host measures `wall_ms` from thread dispatch through
+join including backend setup, image input, GPU execution and reference checks.
+It excludes directory enumeration, planning and report serialization.
+Worker time imbalance is maximum worker time divided by the mean minus one.
+It includes idle workers and waiting for slots. Device event durations are
+per transfer group. See [M06 validation](colab_workflow.md#validate-m06-on-colab)
+for the paired scaling comparison.
+
+## Controls planned after M06
 
 These are candidate spellings for **direct runtime inputs**. Add each to
 the public CLI and notebook only when its backend implements and validates
@@ -395,7 +481,6 @@ define the evidence required before use.
 
 | First stage | Proposed options | Applicability |
 | --- | --- | --- |
-| M06 | `--gpu-count`, `--devices`, `--matrix-count`, `--batch-size`, `--schedule`, `--images-per-device` | Physical devices, total generated images, maximum in-flight images and static ownership. Reject disagreement with an explicit input list. |
 | M07 | `--config`, `--algorithm`, `--max-cases`, `--max-seconds`, `--max-bytes` | Versioned cases and budgets. Select only independently supported computations. Bind the CPU reference to the same selection. |
 | M08A | `--cpu-threads`, `--chunk-size`, `--schedule` | CPU workers and static or dynamic assignment. Use pixels for pixel loops, whole groups for RS. |
 | M08B | `--tile-schedule`, `--tiles-per-claim`, `--trace-assignments` | Proposed controls for one block per tile, contiguous, cyclic or dynamic assignment. Only dynamic claims accept a positive chunk size. Collect traces separately from timing. |

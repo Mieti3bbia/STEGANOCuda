@@ -10,7 +10,7 @@ Università di Camerino · Track 3, Image Processing and Manipulation.
 
 [Prima prova](#1-prima-prova) · [Architettura UML](#2-architettura-uml) ·
 [Blocchi e thread](#3-dove-si-divide-il-lavoro) · [CUDA](#4-configurare-cuda) ·
-[Altri comandi](#5-altri-comandi) · [Prestazioni](#6-speedup-ed-efficienza) ·
+[Batch e multi-GPU](#elaborare-una-raccolta-con-batch) · [Altri comandi](#5-altri-comandi) · [Prestazioni](#6-speedup-ed-efficienza) ·
 [Roadmap](#roadmap-e-riferimenti)
 
 ## 1. Prima prova
@@ -24,6 +24,7 @@ al notebook. Esegui le celle in ordine.
 
 - **10** esegue i test. Cerca eventuali `Skipped` nei controlli CUDA.
 - **11a** permette di cambiare matrice, backend, blocchi e ripetizioni senza ricompilare.
+- **11d** verifica una raccolta su CPU e sulle GPU effettivamente disponibili.
 - **12** mostra speedup e distribuzione del lavoro fra i thread.
 - **13** esporta i risultati. Imposta `DOWNLOAD = True` per scaricare lo ZIP.
 
@@ -44,7 +45,7 @@ ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
 
 In PowerShell usa `.\build\cpu\steganocuda.exe` con Ninja oppure
 `.\build\cpu\Release\steganocuda.exe` con Visual Studio. La suite CPU comprende
-17 test, inclusi quelli sulla distribuzione del lavoro CUDA eseguibili senza GPU.
+19 test, inclusi quelli sulla distribuzione del lavoro CUDA eseguibili senza GPU.
 
 ### Come leggere il primo risultato
 
@@ -231,9 +232,9 @@ cmake --build build/cuda --config Release --parallel
 ctest --test-dir build/cuda -C Release --verbose --no-tests=error
 ```
 
-La build CUDA aggiunge `build.cuda`, `cuda.agreement` e `cuda.optimized`.
-Per validare il percorso GPU devono passare tutti e tre. Se uno viene
-saltato, controlla il driver e i dispositivi visibili con `nvidia-smi -L`.
+La build CUDA aggiunge cinque test. Su una sola GPU devono passare
+`build.cuda`, `cuda.agreement`, `cuda.optimized` e `cuda.batch`.
+In questo caso è previsto che `cuda.multi_gpu` risulti `Skipped`.
 
 ### Prova la griglia dell'esempio
 
@@ -319,6 +320,42 @@ La sovrapposizione effettiva di copie e calcolo va verificata con un profiler.
 `--help` mostra le opzioni della build. I comandi che scrivono file
 richiedono una cartella esistente e **non sovrascrivono file esistenti**.
 
+### Elaborare una raccolta con batch
+
+Per provare M06 senza GPU, esegui dalla radice del progetto
+
+```sh
+./build/cpu/steganocuda batch --input-dir tests/fixtures --backend cpu --output build/raccolta.json
+```
+
+In `raccolta.json` trovi prima `analysis.pgm` e poi `tiny.pgm`, in ordine
+alfabetico. Ogni voce di `jobs` contiene lo stesso risultato di `analyze`.
+Puoi anche usare `--input-list elenco.txt` con un percorso PGM per riga
+relativo alla cartella dell'elenco.
+
+Da una shell nella radice del progetto prova `--devices 0` con una sola GPU.
+Il secondo comando richiede due GPU fisiche.
+
+```sh
+./build/cuda/steganocuda batch --input-dir tests/fixtures --backend cuda-optimized --devices 0
+./build/cuda/steganocuda batch --synthetic uniform --width 570 --height 428 --seed 42 --matrix-count 7 --backend cuda-optimized --devices 0,1 --batch-size 4 --schedule round-robin --output build/batch.json
+```
+
+**Ogni immagine resta su una GPU.** Il [pianificatore](src/execution/batch.cpp)
+decide a chi assegnarla. Il [BatchExecutor](src/application/batch_executor.cpp)
+avvia un thread per GPU e conserva i risultati nell'ordine degli input.
+Solo dopo l'assegnazione entrano in gioco i blocchi e i thread descritti nella sezione 3.
+
+| Strategia con sette immagini | GPU 0 | GPU 1 |
+| --- | --- | --- |
+| `contiguous` (predefinita) | 0, 1, 2, 3 | 4, 5, 6 |
+| `round-robin` | 0, 2, 4, 6 | 1, 3, 5 |
+
+Confronta `planned_ids` e `completed_ids` in `workers`. Un file illeggibile
+lascia una diagnosi nella sua posizione e le altre immagini proseguono.
+Vedi [opzioni e diagramma di sequenza](docs/execution_configuration.md#m06-image-batches)
+e [verifica su Colab](docs/colab_workflow.md#validate-m06-on-colab).
+
 ### Ispezionare e copiare un PGM
 
 ```sh
@@ -381,7 +418,7 @@ non applicabile e PSNR infinito. Vedi il [protocollo M03](docs/algorithm_traceab
 | 0 | Comando completato, anche con una statistica inconcludente. |
 | 1 | Errore di esecuzione, file, capacità o riferimento. |
 | 2 | Comando, opzioni, backend o configurazione di lancio non validi. |
-| 3 | Verifica completata con `recovery_mismatch` o `fixture_mismatch`. |
+| 3 | `verify` ha rilevato una discrepanza oppure `batch` ha registrato errori. |
 
 ## 6. Speedup ed efficienza
 
@@ -441,17 +478,21 @@ Queste [metriche](src/execution/performance.cpp) descrivono gli indici assegnati
 Per un kernel senza lavoro sono `null`. L'occupancy effettiva richiede
 una misura separata. L'efficienza parallela su `p` GPU si calcola a lavoro
 costante come `T(1 GPU) / (p × T(p GPU))`. Con una GPU il report lascia
-`parallel_efficiency` a `null` e indica `single_gpu`.
+`parallel_efficiency` a `null` e indica `single_gpu`. Con almeno due GPU,
+la sezione 11d del notebook calcola speedup ed efficienza sullo stesso
+insieme di immagini. Usa il tempo dell'intero batch, inclusi lettura e
+controllo CPU, separato dalle misure sul singolo input.
 
 ## Roadmap e riferimenti
 
-La [validazione Performance](docs/algorithm_traceability.md#performance-colab-validation)
-ha superato 17 test CPU e 3 CUDA su una Tesla T4. Quei risultati identificano
-lo snapshot indicato nel report e precedono questo refactoring.
+La [validazione M06 su Colab](docs/algorithm_traceability.md#m06-colab-validation)
+del 18 dicembre 2026 ha superato **19 test CPU e 4 test CUDA** su una Tesla T4.
+Le analisi delle sette immagini coincidono tra CPU e GPU. Il test
+`cuda.multi_gpu` richiede due GPU fisiche ed è stato saltato.
+La scalabilità su più GPU resta da misurare.
 
 | Prossima fase | Obiettivo |
 | --- | --- |
-| [M06](docs/milestones.md#m06-multi-gpu-execution) | Distribuire immagini intere tra GPU distinte. |
 | [M07](docs/milestones.md#m07-benchmarking) | Automatizzare benchmark, esportazioni e grafici. |
 | [M08A](docs/milestones.md#m08a-cpu-threading-and-scheduling) | Confrontare le politiche di assegnazione ai thread CPU. |
 | [M08B.1–M08B.7](docs/milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling) | Studiare lo scheduling statico e dinamico delle tile su una GPU, focus del [paper](docs/experiments.md#m08b-scheduling-study). |

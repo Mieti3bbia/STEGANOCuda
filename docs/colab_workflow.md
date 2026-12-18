@@ -16,7 +16,7 @@ Use `git status --short --branch` and `git rev-parse HEAD` to identify a clean
 revision that is available on the selected remote branch. A local SHA cannot
 identify uncommitted changes. The [validated M03 snapshot](algorithm_traceability.md#m03-colab-validation)
 includes `generate` and `verify`. Select a revision containing those commands
-or use the matching source archive. For the new kernels follow the [M05 validation steps](#validate-m05-on-colab).
+or use the matching source archive. For the current notebook follow the [M06 validation steps](#validate-m06-on-colab).
 The [planned Colab checks](#planned-colab-acceptance) describe future work.
 
 ## 2. Connect and configure
@@ -82,6 +82,74 @@ both `.pgm` fixtures as binary and the shell scripts with LF endings.
 Use a clean pinned checkout for measured comparisons. A dirty snapshot is
 suitable for local development and correctness checks.
 
+## Validate M06 on Colab
+
+The current [project notebook](../notebooks/SteganoCUDA_Colab.ipynb) requires
+M06 sources. Use a matching Git revision or the M06 source archive. The
+prepared `build/SteganoCUDA-M06-Validate.ipynb` starts with an upload cell
+that checks the exact SHA-256 of `build/SteganoCUDA-M06-<sha256>.zip`.
+
+1. In Colab choose a GPU runtime if available. Upload the prepared notebook.
+   Run its first cell and select the source ZIP. Leave `MODE = "cuda"` for
+   the GPU check or select `"cpu"` before running section 01 for CPU only.
+2. Run the remaining cells in order. Section 10 expects 19 CPU tests.
+   With one usable GPU expect four CUDA passes and one skip named
+   `cuda.multi_gpu`. With two suitable physical devices expect five passes.
+3. Keep the default matrix settings in 11a. Section 11d checks seven
+   images with seeds 42–48 and four live slots. Review CPU agreement and
+   the per-worker ID lists. With two GPUs, round-robin yields [0,2,4,6]
+   and [1,3,5]. The notebook uses the pair identified in the hardware test.
+4. Download the section 13 archive. Inspect `export.json` and
+   `m06-batch.json`. Check the run ID, source digest, `complete` and
+   `missing` before using any result.
+
+| Runtime | `cpu_batch_validation` | `batch_validation` | `multi_gpu_validation` |
+| --- | --- | --- | --- |
+| CPU only | passed | unavailable | unavailable |
+| One suitable GPU | passed | passed | unavailable |
+| Two suitable GPUs with all checks complete | passed | passed | passed |
+
+### Recover from a missing CPU or CUDA build
+
+Section 07 creates a new run ID every time, even with the same source SHA-256.
+Compare the directory in each build log with the one printed by CTest. A CPU
+build in a previous directory cannot satisfy the current run.
+
+- If the runtime is still connected, resume at 08 and run through 13 in order.
+  Leave 07 alone. The updated section 10 also rebuilds missing targets for the
+  current run before testing them.
+- If the runtime was reset, start the updated notebook from the upload cell
+  with the original M06 source ZIP. The archive downloaded by section 13
+  contains diagnostics only.
+- If compilation or testing fails, inspect the first error before continuing
+  to 11. Section 13 can export incomplete diagnostics for troubleshooting.
+
+### Check M06 from a terminal
+
+From the extracted source directory, run
+
+```bash
+bash scripts/build.sh --cpu --release
+bash scripts/run_tests.sh --cpu --release
+./build/cpu/steganocuda batch --input-dir tests/fixtures --format text
+
+# On a CUDA host
+bash scripts/build.sh --cuda --release --cuda-architectures native
+bash scripts/run_tests.sh --cuda --release
+cli=./build/cuda/steganocuda
+trial=(batch --synthetic uniform --width 37 --height 11 --seed 42 --matrix-count 7 --batch-size 4)
+"$cli" "${trial[@]}" --backend cuda-optimized --devices 0 --transfer-strategy batched
+
+# Only on distinct devices 0 and 1
+"$cli" "${trial[@]}" --backend cuda-optimized --gpu-count 2 --schedule round-robin
+"$cli" "${trial[@]}" --backend cuda-optimized --devices 1,0 --images-per-device 2,5 \
+  --device-1-block-dim 128 --device-0-block-dim 256
+```
+
+The [batch contract](execution_configuration.md#m06-image-batches) covers
+input lists, device overrides, limits and failure records. Preserve the CPU
+and single-device results when multiple GPUs are unavailable.
+
 ## Validate M03 on Colab
 
 For historical M03 checks use the [verified M03 snapshot](algorithm_traceability.md#m03-colab-validation)
@@ -96,8 +164,8 @@ and its matching notebook, or the M04 commit
 
 ## Validate M05 on Colab
 
-For the current extension use the [repository notebook](../notebooks/SteganoCUDA_Colab.ipynb)
-and matching updated sources. Section 10 expects **17 CPU tests** including
+For the historical Performance extension use the notebook and sources
+from the same snapshot. Its section 10 expects **17 CPU tests** including
 `execution.performance` and three CUDA tests. Section 11a controls `WARMUP`
 and `REPETITIONS`. Each measured CUDA call times its own serial reference
 in the same executable. The notebook checks medians, IQR, speedup and the
@@ -305,7 +373,7 @@ within that same Bash cell when the tool is available.
 
 ### Project notebook and optional CUDA discovery
 
-For the full export workflow use the updated project notebook. After uploading
+For the historical M05 export workflow use its matching notebook. After uploading
 the snapshot in that same runtime, set `CHECKOUT = root`, `SOURCE = "snapshot"`,
 `SNAPSHOT_SHA256 = digest`, `SNAPSHOT_DIRTY = True`, `COMMIT_SHA = ""` and
 `MODE = "cuda"` in section 01. Alternatively use a clean pinned M05 checkout.
@@ -351,9 +419,10 @@ fails, and failures from CMake and CTest propagate to the calling cell.
 The CPU suite runs `build.cpu`, `domain.image`, `io.pgm`, `cli.pgm`,
 `analysis.histogram`, `analysis.pair_score`, `analysis.rs`, `cli.analyze`,
 `experiment.fixture`, `experiment.fidelity`, `io.fixture`, `cli.fixture`,
-`execution.launch`, `execution.matrix`, `execution.optimization` and `cli.execution`.
-The CUDA suite includes device discovery (`build.cuda`) and numerical
-agreement (`cuda.agreement` and `cuda.optimized`). All three must run for GPU acceptance.
+`execution.launch`, `execution.matrix`, `execution.optimization`, `execution.performance`,
+`cli.execution`, `execution.batch` and `cli.batch`. The current CUDA suite
+adds `cuda.batch` and `cuda.multi_gpu` to `build.cuda`, `cuda.agreement`
+and `cuda.optimized`. See [M06](#validate-m06-on-colab) for hardware requirements.
 
 Section 11 runs the compiled CPU CLI on the 3 × 2 binary PGM in
 `tests/fixtures/`. Check for `pixels=6` and a byte-for-byte match. The
@@ -365,7 +434,7 @@ clean control. It prints `M03 reproducibility, recovery, fidelity and clean cont
 
 ## Experiments, export and recovery
 
-Section 12 is pending. Once UC-05 is approved and implemented, start with
+Section 12 explains the single-input and batch measurements. Start with
 a small correctness workload before opting into full configurations. Follow
 the [experiment protocol](experiments.md). Compare CPU and GPU runs on the
 same host, commit and input set.
@@ -379,9 +448,9 @@ M04 adds CPU matrix results, an execution record and `export.json`.
 The full GPU workflow adds the CUDA build and test logs, JUnit XML, five
 reports with execution records for each CUDA backend, `m05-agreement.json`
 and `occupancy.json`.
-Section 07 creates a new run directory every time it executes. Expect
-19 files in CPU mode or 44 for the full default GPU run before optional
-profiler and sanitizer logs. Check that the run ID in the ZIP name matches
+M06 adds `batch-cpu.json`, `m06-batch.json` and reports for available GPU checks.
+Section 07 creates a new run directory every time it executes.
+Check that the run ID in the ZIP name matches
 the metadata, build path and CTest log. If a directory is incomplete, keep
 its diagnostics and use the complete run or rerun sections 07–13 in order.
 Never combine evidence from different runs.
@@ -411,12 +480,11 @@ CUDA targets. Colab supplies settings to the same public CLI as a terminal.
 | Single configuration | M04 | Print the exact command and record requested and effective values. A changed launch shape requires no rebuild. |
 | Numerical comparison | M04 | Run CPU and CUDA on identical inputs. Save exact integer comparisons, floating differences, statuses and negative cases. A skipped device test cannot count as a pass. |
 | Memory and transfers | M05 | Select supported variants and record constraints, effective allocation, transfer and stream policies. |
-| Multi-GPU batches | M06 | Select distinct devices, bounded batches and static assignment. Record hardware skips separately. |
 | CPU scheduling | M08A | Add CPU worker and dynamic scheduling controls. |
 | GPU tile scheduling | M08B | Run the [scheduling study](experiments.md#m08b-scheduling-study) on one GPU. Export assignment traces separately from timed samples. |
 | Sweeps and visualization | M07 | Offer an explicit small run and opt-in bounded sweeps. Plot only verified comparisons. Label units, timing boundaries, variability and unavailable combinations. |
 | Results and export | M04–M09 | Export logs, reports and configuration with a single run ID. Add raw measurements, CSV, JSON and plots as implemented. Detect incomplete exports and retain failure diagnostics. |
 
-For [M05 acceptance](milestones.md#m05-acceptance-evidence), use one GPU
-runtime and the verified M05 source. Preserve the export for both builds
-with one run ID. M04 evidence covers the previous source only.
+For [M06 acceptance](milestones.md#m06-multi-gpu-execution), preserve the
+export for both builds with one run ID. A single GPU can validate the packed
+path. Keep the two-device check open until it runs on physical hardware.

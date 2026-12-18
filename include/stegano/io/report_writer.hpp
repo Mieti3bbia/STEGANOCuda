@@ -1,6 +1,7 @@
 #pragma once
 
 #include "stegano/domain/analysis.hpp"
+#include "stegano/application/batch_executor.hpp"
 #include "stegano/domain/fixture.hpp"
 #include "stegano/execution/performance.hpp"
 
@@ -27,6 +28,9 @@ struct ExecutionReport {
 
 class ReportWriter {
 public:
+    static std::string batch(const execution::BatchPlan& plan, const std::vector<application::ImageJob>& jobs,
+                             const application::BatchResult& result, const execution::Options& requested,
+                             ReportFormat format);
     static std::string render(const ExecutionReport& report);
     static std::string performance_text(const execution::Performance& performance,
                                         const execution::DeviceRun* device);

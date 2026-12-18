@@ -6,7 +6,9 @@ M04 implements the corresponding single-GPU computations under FR05 and
 [passed validation on one Tesla T4](#m04-colab-validation).
 M05 implements FR06 and [passed the three-backend comparison](#m05-colab-validation).
 The [single-input timing extension](#single-input-speedup-and-work-distribution)
-covers part of FR08. FR07 is planned for M06. Broader FR08 sweeps remain planned.
+covers part of FR08. M06 implements FR07 with [host checks](#m06-batch-validation)
+and [one verified GPU](#m06-colab-validation). Multi-GPU validation remains open.
+Broader FR08 sweeps remain planned.
 The CPU and CUDA smoke tests cover toolchain
 and device discovery separately. Use the [source inventory](source_inventory.md)
 to identify the reviewed versions of P01–P20 and T01–T07.
@@ -30,7 +32,7 @@ identify the checks required before claiming backend equivalence.
 | UC-03, FR04 (M02) | RS counts and estimator. P02 §§2–3.1, P03 pp. 23–25, [RS specification](rs_method.md) | Same backend and interpreter, `src/application/analysis_service.cpp` | `tests/unit/rs.cpp` covers hand-checked groups, signed endpoints, incomplete groups, degenerate cases and validity reasons |
 | UC-01–03, FR05 (M04) | Serial CPU and naive CUDA. Specification §5 variant V2, T01–T02 | `src/compute/cuda/cuda_backend.cu`, `src/compute/cuda/kernels/naive.cuh`, `src/execution/` | `execution.launch`, `execution.matrix`, `cli.execution`, `build.cuda` and `cuda.agreement` |
 | UC-01–03, FR06 (M05) | [Optimized CUDA](#m05-optimized-cuda). Specification §5, P11, P13–P14, T01–T04 | `src/compute/cuda/kernels/optimized.cuh`, `src/compute/cuda/optimized_pipeline.cuh`, `src/execution/optimization.cpp` | `execution.optimization`, `cli.execution`, `cuda.optimized` |
-| UC-04, FR07 | Bounded independent jobs, stable per-image results. Specification §6.1, P15–P16 and T06 | `src/application/batch_executor.cpp`, `src/execution/` | `tests/integration/batch.cpp` for ordering, exactly-once completion, corrupt images, duplicate IDs and conditional physical device checks |
+| UC-04, FR07 | Bounded independent jobs, stable per-image results. Specification §6.1, P15–P16 and T06 | `src/application/batch_executor.cpp`, `src/execution/batch.cpp`, `src/compute/cuda/optimized_pipeline.cuh`, `src/io/batch_report.cpp` | `execution.batch`, `cli.batch`, `cuda.batch` and `cuda.multi_gpu` |
 | UC-05, FR08 (partial) | [Single-input timing and validation](#single-input-speedup-and-work-distribution). Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.hpp`, `src/execution/performance.cpp`, `src/statistics/result_comparator.cpp`, `src/io/execution_report.cpp` | `execution.performance`, `execution.optimization`, `cli.execution`, `cli.fixture`, `cuda.optimized`. Sweeps and CSV remain planned. |
 
 ## M01 validation
@@ -609,6 +611,73 @@ Compute Sanitizer and Nsight Compute were disabled. Achieved occupancy was
 unmeasured. The single GPU leaves `parallel_efficiency` null with status
 `single_gpu`. The [M07 benchmarks](milestones.md#m07-benchmarking) remain open.
 
+## M06 batch validation
+
+The [implementation](execution_configuration.md#m06-image-batches) keeps each
+image intact and uses the M02 interpretation for all backends. M06 adds
+static assignment and packed transfers. No statistical formula changed.
+
+| Check | Local evidence on 18 December 2026 |
+| --- | --- |
+| Windows host | Clang 23.1.7 and CMake 3.31.6 passed 19/19 CPU tests in Release and strict Debug with AddressSanitizer and UndefinedBehaviorSanitizer. |
+| [Scheduling](../tests/unit/batch.cpp) | Synthetic inventory checks cover invalid identities, counts, quotas, per-device overrides and exact ownership for 1–80 jobs. Host threads test result order, capacity and isolated failure using CPU computation only. |
+| [CLI](../tests/integration/batch_cli.cmake) | Directory order, relative input list, corrupt and missing files, duplicate paths, seed stability, output protection, invalid requests and partial reports. |
+| Linux cross-build | Clang compiled 44 C++ and CUDA units including device code for sm_75 with CUDA 13.0.88. LLD linked the CLI and hardware test executables. These Linux binaries were not executed locally. |
+| [Physical checks](../tests/integration/batch_cuda.cpp) | The Colab run below passed `cuda.batch` for serial CPU, naive CUDA, optimized CUDA and packed transfers. `cuda.multi_gpu` requires separate physical identities, compares both schedules with CPU and one GPU and checks an idle device. |
+
+### M06 Colab validation
+
+On 18 December 2026, [Colab](colab_workflow.md#validate-m06-on-colab) run
+`20261218T110944Z_0ff1ecbe6822_2far_z7v` used Ubuntu 24.04.5 LTS, GCC 13.3.0,
+CMake/CTest 3.31.10, NVCC 13.0.88 and a single Tesla T4 (compute capability
+7.5, 15,360 MiB, driver 580.82.07). Both builds used Release mode.
+
+| Archive | SHA-256 |
+| --- | --- |
+| M06 source snapshot | `0ff1ecbe6822fa4727131f97e6b3938029172dae03b40b614d9254a45aa6a493` |
+| Complete Colab diagnostics | `c65ec877cfd6e29c9ee591d9c5014d22ad64e593f1669dbeb72a68de86a906b7` |
+
+The first export for this run lacked the CPU build. After sections 08–13
+were repeated, both build logs and both CTest logs identified the same run
+directory. The complete archive above passed CRC checks for all 48 entries.
+The source hash refers to a working-tree ZIP. The operator reran the original
+build cells. The later automatic recovery in section 10 was tested locally.
+
+The JUnit reports show **19 CPU passes, four CUDA passes and zero failures**.
+Only `cuda.multi_gpu` was skipped. The runtime exposed one GPU. The CPU and
+packed CUDA batches produced the same raster IDs and analysis values for
+seven uniform 37 × 11 images with seeds 42–48. Device 0 completed image IDs
+0–3 and then 4–6, reusing the buffer for the second transfer. Every ID
+appears once. Repeating the CPU batch locally reproduced all integer results
+and matched the floating-point values within 1e-12.
+
+#### Timing and occupancy
+
+The [batch wall time](experiments.md#m06-batch-timing) was 0.272690 ms on CPU
+and 175.794785 ms with packed CUDA. Each was a single correctness run that
+included worker setup and validation. CUDA kernel event intervals summed to
+0.111552 ms across both transfers. These intervals do not account for the
+entire wall time. The archive leaves multi-GPU speedup unmeasured and
+`parallel_efficiency` null.
+
+Section 11a timed the first matrix separately. Each CUDA invocation used one
+warmup and ten repetitions with its own CPU reference. Recomputing medians,
+interquartile ranges and speedups from the samples confirmed the reports.
+
+| Backend | CPU median (µs) | CUDA median (µs) | CUDA IQR (µs) | CPU median / CUDA median |
+| --- | ---: | ---: | ---: | ---: |
+| `cuda-naive` | 6.2680 | 243.2835 | 49.25275 | 0.02576× |
+| `cuda-optimized` | 6.0295 | 217.1180 | 66.04700 | 0.02777× |
+
+Both CUDA medians exceeded the paired CPU medians on this 407-pixel input.
+Section 11c profiled a **separate default launch** with 256 threads per
+block. Nsight Compute reported 24.89% achieved occupancy for
+`shared_histogram` (two blocks) and 22.86% for `rs` (one block), against
+100% theoretical occupancy for each. The raw `ncu.log` confirms the metric
+`sm__warps_active.avg.pct_of_peak_sustained_active`. The 8 × 4 configuration
+in section 11a used partial histograms and a merge. Its achieved occupancy
+remains unmeasured. Compute Sanitizer was not requested.
+
 ## Boundaries for future implementation
 
 - `ApplicationController` validates requests and delegates to `FixtureService`,
@@ -621,8 +690,8 @@ unmeasured. The single GPU leaves `parallel_efficiency` null with status
 - The `make_backend` factory selects `CpuSerialBackend` or the conditional
   single-device `CudaBackend`. M04 uses private per-operation RAII buffers.
   M05 adds an optimized variant with optional reuse. CPU threading is planned.
-- [M06](milestones.md#m06-multi-gpu-execution) will assign whole images to
-  independent per-device workers and preserve input order.
+- [M06](milestones.md#m06-multi-gpu-execution) assigns whole images to
+  independent per-device workers and preserves input order.
 
 ## Record to complete for each numerical method
 

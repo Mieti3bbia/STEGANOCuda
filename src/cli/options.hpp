@@ -1,6 +1,6 @@
 #pragma once
 
-#include "stegano/domain/matrix.hpp"
+#include "stegano/application/batch_executor.hpp"
 #include "stegano/io/report_writer.hpp"
 
 #include <optional>
@@ -19,6 +19,8 @@ struct Options {
     // info and copy do not create a computation backend.
     std::optional<execution::ExecutionConfig> execution;
     std::optional<execution::Performance> performance;
+    std::vector<application::ImageJob> jobs;
+    std::optional<execution::BatchPlan> batch;
 
     execution::Performance* measurements() { return performance ? &*performance : nullptr; }
 };

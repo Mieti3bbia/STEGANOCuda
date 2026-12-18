@@ -1,5 +1,8 @@
 #pragma once
 
+#include "stegano/domain/analysis.hpp"
+#include "stegano/execution/config.hpp"
+
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -103,6 +106,11 @@ private:
     std::ostream& out_;
     bool first_{true};
 };
+
+// Shared between individual reports and the ordered batch records.
+void analysis_json(JsonObject& out, const domain::AnalysisResult& result, std::string_view source);
+void effective_json(JsonObject& out, std::string_view backend, const execution::DeviceRun* run,
+                    std::string_view command);
 
 template<class Write>
 std::string json_report(Write write) {

@@ -149,11 +149,11 @@ struct Chunk {
 
     // One entry per kernel, in stream order. The plan already describes
     // both the launch geometry and the logical work assigned to the threads.
-    void launch(const Launch& p) const {
+    // Row bands and packed batches share this dispatch. Packed inputs and
+    // output counters use independent offsets within the workspace.
+    void launch(const Launch& p, Pixel* output, Pixel* pixels, Count* partials) const {
         const auto stream = slot.stream;
-        auto* counts = reinterpret_cast<Count*>(slot.device);
-        auto* partials = band.partial ? reinterpret_cast<Count*>(slot.device + band.output) : nullptr;
-        auto* pixels = input();
+        auto* counts = reinterpret_cast<Count*>(output);
         const auto n = band.pixels;
         const auto grid = dimensions(p.grid);
         const auto block = dimensions(p.block);
@@ -179,7 +179,7 @@ struct Chunk {
                                                         method(t.reduction), t.subgroup);
             break;
         case Kernel::fixture:
-            optimized::fixture<<<grid, block, 0, stream>>>(work, pixels, pixels + n, slot.device);
+            optimized::fixture<<<grid, block, 0, stream>>>(work, pixels, pixels + n, output);
             break;
         case Kernel::fidelity:
             optimized::fidelity<<<grid, block, bytes, stream>>>(work, pixels, pixels + n, pixels + 2*n,
@@ -197,8 +197,9 @@ struct Chunk {
             check(cudaMemsetAsync(slot.device, 0, band.output, stream), "clear band counters");
         }
         slot.events.mark(kernels_begin, stream);
+        auto* partials = band.partial ? reinterpret_cast<Count*>(slot.device + band.output) : nullptr;
         for (const auto& stage : band.stages) {
-            if (stage.work_items) launch(stage);
+            if (stage.work_items) launch(stage, slot.device, input(), partials);
         }
         slot.events.mark(kernels_end, stream);
     }
@@ -280,6 +281,67 @@ inline AnalysisCounters execute(const Job& job, const ExecutionConfig& config,
     }
     if (!m.reuse) workspace.release();
     return total;
+} catch (...) {
+    workspace.discard();
+    throw;
+}
+
+// One upload and one download per group, even for mixed image dimensions.
+// All counters come first, followed by one reusable aligned scratch region,
+// then packed byte rasters. Sequential launches in one stream allow the
+// images to share scratch without sharing a histogram or crossing a row.
+inline std::vector<AnalysisCounters> execute_packed(const std::vector<Job>& jobs,
+        const ExecutionConfig& config, DeviceRun& run, Workspace& workspace) try {
+    run.memory = config.memory;
+    run.chunks = jobs.size();
+    std::vector<BandPlan> plans;
+    std::uint64_t inputs{}, scratch{};
+    for (const auto& job : jobs) {
+        plans.push_back(prepare_band(job, config, run, job.height, 1));
+        inputs = checked_sum(inputs, plans.back().pixels, "packed inputs");
+        scratch = std::max<std::uint64_t>(scratch, plans.back().partial);
+    }
+    const auto outputs = checked_product(jobs.size(), sizeof(AnalysisCounters), "packed counters");
+    const auto staging = checked_sum(outputs, inputs, "packed staging");
+    workspace.prepare(run, checked_sum(staging, scratch, "packed allocation"),
+                      run.memory.pinned ? staging : 0);
+    auto& slot = workspace[0];
+    std::vector<Pixel> pageable;
+    if (!slot.pinned) pageable.resize(static_cast<std::size_t>(inputs));
+    auto* host = slot.pinned ? slot.pinned + outputs : pageable.data();
+    auto* pixels = slot.device + outputs + scratch;
+    auto* partials = scratch ? reinterpret_cast<Count*>(slot.device + outputs) : nullptr;
+    std::vector<AnalysisCounters> counters(jobs.size());
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        std::memcpy(host + offset, jobs[i].cover, plans[i].pixels);
+        offset += plans[i].pixels;
+    }
+    slot.events.mark(upload_begin);
+    check(cudaMemcpy(pixels, host, static_cast<std::size_t>(inputs), cudaMemcpyHostToDevice), "packed upload");
+    slot.events.mark(upload_end);
+    check(cudaMemset(slot.device, 0, static_cast<std::size_t>(outputs)), "clear packed counters");
+    slot.events.mark(kernels_begin);
+    offset = 0;
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        const Chunk chunk{jobs[i], plans[i], slot, 0};
+        for (const auto& stage : plans[i].stages) {
+            if (stage.work_items) {
+                chunk.launch(stage, slot.device + i * sizeof(AnalysisCounters), pixels + offset, partials);
+            }
+        }
+        offset += plans[i].pixels;
+    }
+    slot.events.mark(kernels_end);
+    slot.events.mark(download_begin);
+    void* destination = slot.pinned ? static_cast<void*>(slot.pinned) : static_cast<void*>(counters.data());
+    check(cudaMemcpy(destination, slot.device, static_cast<std::size_t>(outputs), cudaMemcpyDeviceToHost),
+          "packed download");
+    slot.events.mark(download_end);
+    slot.events.collect(run.timings);
+    if (slot.pinned) std::memcpy(counters.data(), slot.pinned, static_cast<std::size_t>(outputs));
+    if (!run.memory.reuse) workspace.release();
+    return counters;
 } catch (...) {
     workspace.discard();
     throw;

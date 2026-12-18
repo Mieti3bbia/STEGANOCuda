@@ -14,6 +14,7 @@ struct MatrixConfig {
     std::optional<std::uint8_t> intensity;
 };
 
+void validate_matrix(const MatrixConfig& config);
 Image synthetic_matrix(const MatrixConfig& config);
 
 } // namespace stegano::domain

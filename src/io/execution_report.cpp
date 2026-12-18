@@ -180,21 +180,22 @@ void device_policy(JsonObject& out, const DeviceRun& d, bool optimized, std::str
     });
 }
 
-void effective_json(JsonObject& out, const ExecutionReport& r) {
-    out.field("backend", r.backend);
-    const bool optimized = r.backend == "cuda-optimized";
-    if (r.device) {
-        out.object("device", [&](JsonObject& device) { device_json(device, *r.device); });
-        device_policy(out, *r.device, optimized, r.command);
+} // namespace
+
+void detail::effective_json(JsonObject& out, std::string_view backend, const execution::DeviceRun* run,
+                            std::string_view command) {
+    out.field("backend", backend);
+    const bool optimized = backend == "cuda-optimized";
+    if (run) {
+        out.object("device", [&](JsonObject& device) { device_json(device, *run); });
+        device_policy(out, *run, optimized, command);
     } else {
         out.null("device");
     }
-    out.objects("kernels", r.device ? r.device->launches.size() : 0, [&](JsonObject& kernel, std::size_t i) {
-        launch_json(kernel, r.device->launches[i], optimized);
+    out.objects("kernels", run ? run->launches.size() : 0, [&](JsonObject& kernel, std::size_t i) {
+        launch_json(kernel, run->launches[i], optimized);
     });
 }
-
-} // namespace
 
 std::string ReportWriter::render(const ExecutionReport& r) {
     return detail::json_report([&](JsonObject& out) {
@@ -209,7 +210,9 @@ std::string ReportWriter::render(const ExecutionReport& r) {
             comparison.field("reference", "cpu-serial");
             comparison.field("status", r.device ? "passed" : "reference");
         });
-        out.object("effective", [&](JsonObject& effective) { effective_json(effective, r); });
+        out.object("effective", [&](JsonObject& effective) {
+            detail::effective_json(effective, r.backend, r.device, r.command);
+        });
         if (r.performance) {
             out.object("performance", [&](JsonObject& perf) { performance_json(perf, *r.performance); });
         } else {

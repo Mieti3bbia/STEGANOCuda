@@ -31,9 +31,28 @@ not results. External datasets require documented permission and conversions.
 The [execution configuration architecture](execution_configuration.md)
 defines legal shapes and workload ownership. M04 compares linear and spatial
 indexing on one GPU. M05 introduces eligible transfer and overlap strategies.
-M06 will assign whole images to distinct GPUs with bounded in-flight data, one
+M06 assigns whole images to distinct GPUs with bounded in-flight data, one
 worker per device and stable output order. M08A adds CPU threading and dynamic
 CPU scheduling. Splitting one image across GPUs, JPEG and DCT remain extensions.
+
+## M06 batch timing
+
+Section 11d of the [notebook](../notebooks/SteganoCUDA_Colab.ipynb) checks
+one fixed collection on CPU, one available GPU and, when supported, multiple
+physical GPUs. Use the same ordered collection and contiguous policy while
+varying the number of devices. Keep the
+variant, transfer policy and image seeds fixed. The round-robin and packed
+checks are separate correctness cases.
+
+Each timing sample uses a fresh batch. The interval covers thread dispatch,
+backend setup, input generation or reading, checks against CPU and worker
+cleanup. Each worker can reuse buffers across its assigned jobs. Exclude one
+warm-up pair and alternate invocation order for ten measured pairs. Record
+the raw times, medians and interquartile ranges. Compute S(p) = median T(1) /
+median T(p) and E(p) = S(p) / p only if p distinct devices complete work and
+every result agrees. This measures the checked pipeline including host costs.
+It cannot establish kernel-only speedup. With one GPU the notebook leaves
+physical scaling unavailable.
 
 ## M08B scheduling study
 
