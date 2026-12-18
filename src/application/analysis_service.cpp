@@ -15,16 +15,19 @@ domain::AnalysisResult AnalysisService::analyze(const domain::Image& image,
         });
 }
 
-std::vector<domain::AnalysisResult> AnalysisService::analyze_packed(
-    const std::vector<domain::Image>& images, compute::IComputeBackend& backend) {
-    auto raw = backend.analyze_packed(images);
-    if (raw.size() != images.size()) throw std::logic_error("incomplete CUDA batch");
-    auto reference = compute::make_backend("cpu");
+std::vector<domain::AnalysisResult> AnalysisService::analyze_group(
+    const std::vector<domain::Image>& images, compute::IComputeBackend& backend,
+    bool packed, bool check_now) {
+    std::vector<domain::RawAnalysis> raw;
+    if (packed) raw = backend.analyze_packed(images);
+    else if (images.size() == 1) raw.push_back(backend.analyze_raw(images.front()));
+    if (raw.size() != images.size()) throw std::logic_error("incomplete analysis group");
+    auto reference = check_now && backend.device_run() ? compute::make_backend("cpu") : nullptr;
     std::vector<domain::AnalysisResult> results;
     results.reserve(images.size());
     for (std::size_t i = 0; i < images.size(); ++i) {
         const auto& image = images[i];
-        statistics::require_agreement(reference->analyze_raw(image), raw[i]);
+        if (reference) statistics::require_agreement(reference->analyze_raw(image), raw[i]);
         results.push_back(statistics::StatisticsInterpreter::interpret(
             image.width(), image.height(), std::string(backend.name()), std::move(raw[i])));
     }

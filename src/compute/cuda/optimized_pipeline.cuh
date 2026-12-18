@@ -248,20 +248,35 @@ inline void process_wave(const std::vector<Chunk>& wave, bool overlap,
     for (const auto& chunk : wave) chunk.finish(total, timings);
 }
 
-// Host entry point for cuda-optimized. Partition rows first, then plan the
-// kernels for each distinct band height. With one stream and no chunk limit
-// there is just one band covering the entire image.
-inline AnalysisCounters execute(const Job& job, const ExecutionConfig& config,
-                                DeviceRun& run, Workspace& workspace) try {
+// The benchmark preflight and the real execution share the exact same
+// partition, launch validation and per-stream workspace calculation.
+struct PipelinePlan {
+    Bands bands;
+    BandPlan full, tail;
+    std::uint64_t device_bytes{}, pinned_bytes{};
+};
+
+inline PipelinePlan prepare_pipeline(const Job& job, const ExecutionConfig& config, DeviceRun& run) {
     const auto& m = config.memory;
     run.memory = m;
     const auto bands = partition(job.height, m, run.limits.copy_engines);
     run.chunks = bands.count;
-    const auto full = prepare_band(job, config, run, bands.rows, bands.long_count);
-    const auto tail = prepare_band(job, config, run, bands.short_rows, bands.count - bands.long_count);
+    auto full = prepare_band(job, config, run, bands.rows, bands.long_count);
+    auto tail = prepare_band(job, config, run, bands.short_rows, bands.count - bands.long_count);
     // Grid extents are monotonic in row count for a fixed policy.
     const auto data_bytes = checked_sum(full.inputs, full.output, "staging bytes");
-    workspace.prepare(run, checked_sum(data_bytes, full.partial, "device slab"), m.pinned ? data_bytes : 0);
+    const auto bytes = checked_sum(data_bytes, full.partial, "device slab");
+    return {bands, std::move(full), std::move(tail), bytes, m.pinned ? data_bytes : 0};
+}
+
+inline AnalysisCounters execute(const Job& job, const ExecutionConfig& config,
+                                DeviceRun& run, Workspace& workspace) try {
+    const auto& m = config.memory;
+    const auto pipeline = prepare_pipeline(job, config, run);
+    const auto& bands = pipeline.bands;
+    const auto& full = pipeline.full;
+    const auto& tail = pipeline.tail;
+    workspace.prepare(run, pipeline.device_bytes, pipeline.pinned_bytes);
 
     AnalysisCounters total{};
     std::vector<Chunk> wave;

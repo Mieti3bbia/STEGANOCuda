@@ -1,4 +1,5 @@
 #include "options.hpp"
+#include "benchmark.hpp"
 #include "stegano/application/analysis_service.hpp"
 #include "stegano/application/fixture_service.hpp"
 #include "stegano/domain/matrix.hpp"
@@ -127,6 +128,12 @@ int run(int argc, char** argv) {
     std::unique_ptr<IComputeBackend> backend;
     std::optional<domain::Image> synthetic;
     try {
+        if (argc >= 2 && std::string_view(argv[1]) == "benchmark") {
+            return cli::benchmark(argc, argv);
+        }
+        if (argc >= 2 && std::string_view(argv[1]) == "__point") {
+            return cli::benchmark_point(cli::read_flags(argc, argv));
+        }
         opts = cli::parse(argc, argv);
         if (opts.execution) backend = compute::make_backend(*opts.execution);
         if (opts.matrix) synthetic = domain::synthetic_matrix(*opts.matrix);

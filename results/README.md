@@ -1,8 +1,13 @@
 # Run artifacts
 
 Git ignores generated output here. Store raw observations and run metadata
-under `benchmarks/<run-id>/`, figures under `figures/` and diagnostics under
-`logs/`. Keep versioned inputs and parameters outside this directory.
+under `benchmarks/<run-id>/`. Keep versioned inputs in [benchmarks/configs](../benchmarks/configs/).
+
+For [M07](../benchmarks/README.md) keep `report.json`, `cases.csv`, `samples.csv`,
+`kernels.csv` and SVGs together. Check the host, source and binary provenance,
+case statuses, measurement scope and `omitted` count. In Colab, `export.json`
+identifies the latest `benchmark_folder` and optional `scaling_folder`.
+`benchmark_validation: cpu_only` provides no GPU timing evidence.
 
 The [Colab notebook](../notebooks/SteganoCUDA_Colab.ipynb) writes to an
 independent runtime output directory and can export a ZIP. Save the archive

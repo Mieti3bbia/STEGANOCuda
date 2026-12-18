@@ -14,6 +14,9 @@ public:
     virtual ~IComputeBackend() = default;
     virtual std::string_view name() const noexcept = 0;
     virtual const execution::DeviceRun* device_run() const noexcept { return nullptr; }
+    // Resolve a candidate with real kernel limits before allocating device buffers.
+    // The serial backend has no device launches or transfer workspace.
+    virtual void preview(execution::Operation, std::size_t, std::size_t) {}
     // Synchronous boundary. Counts are complete and available on the host.
     virtual domain::RawAnalysis analyze_raw(const domain::Image& image) = 0;
     // Explicit capability of cuda-optimized. A requested packed transfer

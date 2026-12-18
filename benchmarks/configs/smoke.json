@@ -1,0 +1,25 @@
+{
+  "schema": "steganocuda.benchmark.v1",
+  "limits": {"max-cases": 12, "max-seconds": 90, "max-bytes": 67108864},
+  "defaults": {
+    "synthetic": "uniform", "width": 37, "height": 11, "seed": 42,
+    "warmup": 1, "repetitions": 10
+  },
+  "cases": [
+    {"id": "serial", "options": {"backend": "cpu"}},
+    {"id": "naive", "options": {"backend": "cuda-naive"},
+     "sweep": {"threads-per-block": [128], "warps-per-block": [4]}},
+    {"id": "partial", "options": {
+      "backend": "cuda-optimized", "geometry": "2d", "block-dim": "8,4",
+      "aggregation-strategy": "partial", "partial-histograms": 2, "padding": 1,
+      "reduction-strategy": "shuffle", "elements-per-thread": 2
+    }},
+    {"id": "batch-cpu", "options": {
+      "algorithm": "batch", "backend": "cpu", "matrix-count": 7, "batch-size": 3
+    }},
+    {"id": "packed", "options": {
+      "algorithm": "batch", "backend": "cuda-optimized", "matrix-count": 7,
+      "batch-size": 3, "transfer-strategy": "batched", "gpu-count": 1
+    }}
+  ]
+}

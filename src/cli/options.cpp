@@ -21,12 +21,15 @@ std::string_view usage() {
         "                    --matrix-count N [--seed UINT32 | --intensity BYTE]) [--batch-size N]\n"
         "                    [--backend NAME] [--schedule contiguous|round-robin] [--output NEW_FILE]\n"
         "  Batch writes consolidated JSON by default. A list uses one PGM path per line.\n"
+        "  steganocuda benchmark --config FILE --output NEW_DIR [--algorithm analyze|generate|verify|batch]\n"
+        "                       [--max-cases N] [--max-seconds S] [--max-bytes N] [case overrides]\n"
 #ifdef STEGANO_CUDA
         "  CUDA batch: [--devices ID[,ID...]] [--gpu-count N] [--images-per-device N[,N...]]\n"
         "  Device overrides use --device-ID-option, e.g. --device-1-rs-block-dim 8,4.\n"
         "  cuda-optimized batch also supports --transfer-strategy batched (one stream).\n"
 #endif
-        "  Timing and execution-output options below apply to single-image commands.\n"
+        "  Benchmark requires Python 3.9+, 1..100 warmups and 10..1000 repetitions.\n"
+        "  The following execution-output and diagnostic options apply to single-image commands.\n"
         "Compute options: [--format text|json] [--execution-output NEW_JSON]\n"
         "  [--warmup 1..100] [--repetitions 10..1000] for CPU and selected backend.\n"
         "  --execution-output enables timing (1 warmup, 10 measured by default).\n"
@@ -71,6 +74,8 @@ std::optional<Operation> operation_for(std::string_view command) {
     throw std::invalid_argument("unknown command");
 }
 
+} // namespace
+
 execution::Options read_flags(int argc, char** argv) {
     execution::Options options;
     for (int i = 2; i < argc; i += 2) {
@@ -85,6 +90,8 @@ execution::Options read_flags(int argc, char** argv) {
     }
     return options;
 }
+
+namespace {
 
 std::string take(execution::Options& flags, const char* key, bool required = false) {
     auto node = flags.extract(key);
@@ -117,7 +124,7 @@ io::ReportFormat parse_format(const std::string& value, bool report_to_file) {
     throw std::invalid_argument("select text or json for --format");
 }
 
-void parse_batch(execution::Options& flags, Options& opts) {
+void parse_batch(execution::Options& flags, Options& opts, std::size_t job_limit) {
     using application::ImageJob;
     const auto directory = take(flags, "--input-dir");
     const auto list = take(flags, "--input-list");
@@ -127,10 +134,11 @@ void parse_batch(execution::Options& flags, Options& opts) {
     }
     const auto count = take(flags, "--matrix-count", synthetic);
     const auto n = count.empty() ? 0 : static_cast<std::size_t>(unsigned_value(count, "--matrix-count", SIZE_MAX));
+    if (n > job_limit) throw std::length_error("batch exceeds benchmark job budget");
     if (synthetic) {
         opts.jobs = ImageJob::synthetic(parse_matrix(flags), n);
     } else {
-        opts.jobs = ImageJob::files(directory.empty() ? list : directory, !directory.empty());
+        opts.jobs = ImageJob::files(directory.empty() ? list : directory, !directory.empty(), job_limit);
         if (n && n != opts.jobs.size()) throw std::invalid_argument("--matrix-count disagrees with input collection");
     }
     opts.output = take(flags, "--output");
@@ -170,14 +178,19 @@ std::optional<execution::Performance> parse_timing(execution::Options& flags, co
 
 Options parse(int argc, char** argv) {
     if (argc < 2) throw std::invalid_argument("missing command");
+    return parse_workload(argv[1], read_flags(argc, argv));
+}
+
+Options parse_workload(std::string_view command, execution::Options request,
+                       std::optional<std::size_t> benchmark_job_limit) {
     Options opts;
-    opts.command = argv[1];
+    opts.command = command;
     const auto operation = operation_for(opts.command);
-    opts.requested = read_flags(argc, argv);
+    opts.requested = std::move(request);
     // Keep requested intact for the report. Only backend flags should reach parse_config.
     auto flags = opts.requested;
     if (opts.command == "batch") {
-        parse_batch(flags, opts);
+        parse_batch(flags, opts, benchmark_job_limit.value_or(SIZE_MAX));
         return opts;
     }
     if (operation == Operation::analyze && flags.count("--synthetic")) {
@@ -187,13 +200,15 @@ Options parse(int argc, char** argv) {
         opts.input = take(flags, "--input", true);
     }
     const bool generate = operation == Operation::generate;
-    if (opts.command != "info") opts.output = take(flags, "--output", generate || opts.command == "copy");
+    // Benchmark generation compares images in memory without writing a fixture.
+    const bool save_fixture = generate && !benchmark_job_limit;
+    if (opts.command != "info") opts.output = take(flags, "--output", save_fixture || opts.command == "copy");
     if (!operation) {
         if (!flags.empty()) throw std::invalid_argument("unsupported option " + flags.begin()->first);
         return opts;
     }
 
-    if (generate || operation == Operation::verify) opts.manifest = take(flags, "--manifest", true);
+    if (save_fixture || operation == Operation::verify) opts.manifest = take(flags, "--manifest", true);
     if (generate) {
         opts.trial = domain::FixtureConfig::parse(take(flags, "--rate", true), take(flags, "--seed", true));
     }

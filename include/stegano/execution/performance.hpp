@@ -15,6 +15,9 @@ struct Performance {
     unsigned warmup{1}, repetitions{10};
     WallTimes cpu, cuda;
     std::optional<double> speedup;
+    // Sweeps retain each completed CUDA interval, in the same order as cuda.samples.
+    bool capture_device_times{};
+    std::vector<Timings> device_times;
 
     void validate() const;
     void summarize();

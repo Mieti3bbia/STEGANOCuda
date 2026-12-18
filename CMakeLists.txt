@@ -47,6 +47,7 @@ target_link_libraries(stegano_io PUBLIC stegano_domain stegano_execution)
 
 add_library(stegano_analysis STATIC
     src/application/analysis_service.cpp
+    src/application/batch_benchmark.cpp
     src/application/batch_executor.cpp
     src/application/fixture_service.cpp
     src/compute/backend_factory.cpp
@@ -63,8 +64,27 @@ if(STEGANO_ENABLE_CUDA)
     set_target_properties(stegano_analysis PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
 endif()
 
-add_executable(steganocuda src/cli/main.cpp src/cli/options.cpp)
+add_executable(steganocuda src/cli/main.cpp src/cli/options.cpp
+    src/cli/benchmark.cpp src/cli/benchmark_point.cpp)
 target_link_libraries(steganocuda PRIVATE stegano_io stegano_analysis)
+
+# Only the sweep driver requires Python. Keep the existing CPU/CUDA commands
+# and their tests available on machines with just the native toolchain.
+find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    target_compile_definitions(steganocuda PRIVATE
+        STEGANO_PYTHON="${Python3_EXECUTABLE}"
+        STEGANO_BENCHMARK_ENTRY="${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/run.py")
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:steganocuda>/stegano-build.txt"
+        CONTENT "configuration=$<CONFIG>
+compiler=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}
+cxx_flags=${CMAKE_CXX_FLAGS} $<$<CONFIG:Release>:${CMAKE_CXX_FLAGS_RELEASE}>$<$<CONFIG:Debug>:${CMAKE_CXX_FLAGS_DEBUG}>
+cuda=${STEGANO_ENABLE_CUDA}
+cuda_compiler=${CMAKE_CUDA_COMPILER_ID} ${CMAKE_CUDA_COMPILER_VERSION}
+cuda_flags=${CMAKE_CUDA_FLAGS} $<$<CONFIG:Release>:${CMAKE_CUDA_FLAGS_RELEASE}>$<$<CONFIG:Debug>:${CMAKE_CUDA_FLAGS_DEBUG}>
+architectures=${CMAKE_CUDA_ARCHITECTURES}
+")
+endif()
 
 include(CTest)
 if(NOT BUILD_TESTING)
@@ -120,6 +140,11 @@ add_unit(execution.performance performance stegano_analysis stegano_io)
 add_cli_test(execution execution_cli)
 add_unit(execution.batch batch stegano_analysis)
 add_cli_test(batch batch_cli)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME cli.benchmark COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/benchmark.py" "$<TARGET_FILE:steganocuda>")
+    set_tests_properties(cli.benchmark PROPERTIES LABELS "cpu")
+endif()
 
 if(STEGANO_ENABLE_CUDA)
     add_executable(stegano_cuda_smoke tests/integration/cuda_smoke.cu)

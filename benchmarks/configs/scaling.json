@@ -1,0 +1,31 @@
+{
+  "schema": "steganocuda.benchmark.v1",
+  "limits": {"max-cases": 48, "max-seconds": 300, "max-bytes": 536870912},
+  "defaults": {
+    "backend": "cuda-optimized", "synthetic": "uniform", "width": 1024,
+    "height": 1024, "seed": 42, "warmup": 2, "repetitions": 10
+  },
+  "cases": [
+    {"id": "size", "sweep": {
+      "width": [256, 1024, 2048], "height": [256, 1024], "synthetic": ["uniform", "skewed"]
+    }},
+    {"id": "grid", "options": {"threads-per-block": 128},
+     "sweep": {"num-blocks": [32, 128, 512]}},
+    {"id": "threads", "options": {"num-blocks": 128},
+     "sweep": {"threads-per-block": [64, 128, 256, 512], "warps-per-block": [4]}},
+    {"id": "shape", "options": {"geometry": "2d", "grid-dim": "16,16"},
+     "sweep": {"block-dim": ["16,16", "32,8"]}},
+    {"id": "tile", "options": {"traversal": "tiled"},
+     "sweep": {"tile-width": [16, 32], "tile-height": [8, 16]}},
+    {"id": "memory", "sweep": {
+      "aggregation-strategy": ["global", "block"], "reduction-strategy": ["shared", "shuffle"],
+      "elements-per-thread": [1, 4]
+    }},
+    {"id": "streams", "options": {
+      "transfer-strategy": "async", "host-memory": "pinned", "chunk-rows": 128
+    }, "sweep": {"streams": [1, 2, 4]}},
+    {"id": "devices", "options": {
+      "algorithm": "batch", "matrix-count": 7, "transfer-strategy": "batched"
+    }, "sweep": {"batch-size": [2, 4], "gpu-count": [1, 2], "schedule": ["contiguous", "round-robin"]}}
+  ]
+}

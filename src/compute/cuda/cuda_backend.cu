@@ -113,6 +113,7 @@ public:
 
     std::string_view name() const noexcept override { return config_.backend; }
     const DeviceRun* device_run() const noexcept override { return &run_; }
+    void preview(Operation op, std::size_t width, std::size_t height) override;
 
     domain::RawAnalysis analyze_raw(const Image& image) override;
     std::vector<domain::RawAnalysis> analyze_packed(const std::vector<Image>& images) override;
@@ -156,6 +157,29 @@ private:
     gpu::Workspace workspace_;
     gpu::Clock::time_point started_;
 };
+
+void CudaBackend::preview(Operation op, std::size_t width, std::size_t height) {
+    start();
+    const auto n = Image::checked_pixel_count(width, height);
+    std::uint64_t bytes{};
+    if (optimized()) {
+        const auto p = gpu::prepare_pipeline({op, width, height, nullptr}, config_, run_);
+        bytes = checked_product(p.device_bytes, config_.memory.streams, "device workspace");
+        run_.staging_bytes = checked_product(p.pinned_bytes, config_.memory.streams, "pinned staging");
+    } else if (op == Operation::analyze) {
+        gpu::plan(config_, run_, Kernel::histogram, naive::histogram, width, height, 1);
+        gpu::plan(config_, run_, Kernel::rs, naive::rs, width, height, 1);
+        bytes = checked_sum(n, sizeof(gpu::AnalysisCounters), "analysis allocation");
+    } else if (op == Operation::generate) {
+        gpu::plan(config_, run_, Kernel::fixture, naive::fixture, width, height, 1);
+        bytes = checked_product(n, 3, "trial allocation");
+    } else {
+        gpu::plan(config_, run_, Kernel::fidelity, naive::fidelity, width, height, 1);
+        bytes = checked_sum(checked_product(n, 3, "verification inputs"), sizeof(naive::Fidelity),
+                            "verification allocation");
+    }
+    budget(bytes);
+}
 
 domain::RawAnalysis unpack(const gpu::AnalysisCounters& values, const Image& image) {
     domain::RawAnalysis raw;

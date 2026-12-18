@@ -40,7 +40,7 @@ void worker_json(JsonObject& out, const execution::WorkerPlan& plan, const appli
 }
 
 void job_json(JsonObject& out, std::size_t id, const ImageJob& input, const application::JobResult& job,
-              const execution::WorkerPlan& worker) {
+              const execution::WorkerPlan& worker, bool pending) {
     out.field("id", id);
     out.field("source", input.source);
     out.field("worker", job.worker);
@@ -55,7 +55,7 @@ void job_json(JsonObject& out, std::size_t id, const ImageJob& input, const appl
     else out.null("raster_id");
     if (job.analysis) {
         out.null("error");
-        out.field("comparison", worker.device ? "passed" : "reference");
+        out.field("comparison", !worker.device ? "reference" : pending ? "pending" : "passed");
         out.object("analysis", [&](JsonObject& record) {
             detail::analysis_json(record, *job.analysis, input.source);
         });
@@ -110,7 +110,8 @@ std::string ReportWriter::batch(const BatchPlan& plan, const std::vector<ImageJo
             slowest = std::max(slowest, worker.wall_ms);
             total += worker.wall_ms;
         }
-        out.field("timing_scope", "dispatch_through_join_including_io_and_validation");
+        out.field("timing_scope", result.comparison == application::BatchComparison::in_worker ?
+            "dispatch_through_join_including_io_and_validation" : "dispatch_through_join_including_io");
         out.field("wall_ms", result.wall_ms);
         out.field("slowest_worker_ms", slowest);
         if (result.ok() && total > 0) {
@@ -120,7 +121,8 @@ std::string ReportWriter::batch(const BatchPlan& plan, const std::vector<ImageJo
             worker_json(worker, plan.workers[i], result.workers[i]);
         });
         out.objects("jobs", result.jobs.size(), [&](JsonObject& job, std::size_t i) {
-            job_json(job, i, jobs[i], result.jobs[i], plan.workers[result.jobs[i].worker]);
+            job_json(job, i, jobs[i], result.jobs[i], plan.workers[result.jobs[i].worker],
+                     result.comparison == application::BatchComparison::pending);
         });
     });
 }

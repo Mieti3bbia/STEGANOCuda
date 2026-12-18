@@ -1,6 +1,6 @@
 # Execution configuration architecture
 
-**M04–M06 implementation and M07–M09 design.** Both builds support `cpu` and
+**M04–M07 implementation and M08–M09 design.** Both builds support `cpu` and
 `cpu-serial`. The CUDA-enabled build supports `cuda-naive` and `cuda-optimized` on one device per worker.
 Independent [M04](algorithm_traceability.md#m04-colab-validation) and
 [M05](algorithm_traceability.md#m05-colab-validation) runs passed on one Tesla T4 each.
@@ -139,7 +139,7 @@ launch never spans devices.
    value, applicable limit or conflict, and a corrective action.
 
 M04 and M05 implement application defaults, global CLI arguments and per-kernel
-CLI overrides. M06 adds device overrides for batches. Configuration files remain planned.
+CLI overrides. M06 adds device overrides for batches. M07 [configuration files](../benchmarks/README.md) use the same options.
 For example, in M07 a file with an RS block of `8,8` and a CLI global block of
 `16,8` gives both kernels `16,8`. Adding `--rs-block-dim 8,4` on that CLI
 changes only RS. A global `--threads-per-block 128` and global
@@ -469,10 +469,18 @@ join including backend setup, image input, GPU execution and reference checks.
 It excludes directory enumeration, planning and report serialization.
 Worker time imbalance is maximum worker time divided by the mean minus one.
 It includes idle workers and waiting for slots. Device event durations are
-per transfer group. See [M06 validation](colab_workflow.md#validate-m06-on-colab)
+per transfer group. See [M06 validation](colab_workflow.md#validate-m07-on-colab)
 for the paired scaling comparison.
 
-## Controls planned after M06
+## M07 benchmark files
+
+`benchmark --config FILE --output NEW_DIR` accepts `steganocuda.benchmark.v1`.
+Use `--algorithm` to choose an existing computation. Bound the candidate prefix,
+dispatch time and estimated workload memory with `--max-cases`, `--max-seconds`
+and `--max-bytes`. The [schema and examples](../benchmarks/README.md) specify
+how aliases and scopes combine and how the output records limited runs.
+
+## Controls planned after M07
 
 These are candidate spellings for **direct runtime inputs**. Add each to
 the public CLI and notebook only when its backend implements and validates
@@ -481,7 +489,6 @@ define the evidence required before use.
 
 | First stage | Proposed options | Applicability |
 | --- | --- | --- |
-| M07 | `--config`, `--algorithm`, `--max-cases`, `--max-seconds`, `--max-bytes` | Versioned cases and budgets. Select only independently supported computations. Bind the CPU reference to the same selection. |
 | M08A | `--cpu-threads`, `--chunk-size`, `--schedule` | CPU workers and static or dynamic assignment. Use pixels for pixel loops, whole groups for RS. |
 | M08B | `--tile-schedule`, `--tiles-per-claim`, `--trace-assignments` | Proposed controls for one block per tile, contiguous, cyclic or dynamic assignment. Only dynamic claims accept a positive chunk size. Collect traces separately from timing. |
 
@@ -521,7 +528,7 @@ reject a requested 32 × 32 block with a message naming the kernel, 1024
 requested threads, the limit of 512 and the option to reduce the block.
 An unavailable device is an error for an explicit CLI request. A conditional
 hardware test can skip with a recorded cause. A benchmark retains a row for
-each rejected or unexecuted point.
+each visited point and an aggregate count and reason for an unexpanded suffix.
 
 ### Warps and occupancy
 
@@ -562,8 +569,7 @@ totals are zero. `driver_api_version` is the CUDA driver API level. See
 
 The notebook run directory provides source provenance, environment and
 JUnit results. Failed calls report a diagnostic and no successful sidecar.
-The remaining benchmark and scheduling fields in this table are reserved
-for their corresponding milestones.
+M07 stores benchmark cases in `report.json`. Scheduling fields for M08 remain reserved.
 
 | Record | Required fields when applicable |
 | --- | --- |

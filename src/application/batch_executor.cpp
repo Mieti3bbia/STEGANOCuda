@@ -90,7 +90,7 @@ void fail(JobResult& job, const char* status, const std::string& message) {
 
 void process_group(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, std::size_t first,
                    std::size_t count, compute::IComputeBackend& backend,
-                   WorkerResult& worker, std::vector<JobResult>& results) {
+                   WorkerResult& worker, std::vector<JobResult>& results, bool check_now) {
     std::vector<std::size_t> ids;
     std::vector<domain::Image> images;
     for (std::size_t j = first; j < first + count; ++j) {
@@ -111,9 +111,7 @@ void process_group(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, st
     if (ids.empty()) return;
 
     try {
-        std::vector<domain::AnalysisResult> analyses;
-        if (plan.batched) analyses = AnalysisService::analyze_packed(images, backend);
-        else analyses.push_back(AnalysisService::analyze(images.front(), backend));
+        auto analyses = AnalysisService::analyze_group(images, backend, plan.batched, check_now);
         if (const auto* device = backend.device_run()) worker.transfers.push_back({ids, *device});
         for (std::size_t j = 0; j < ids.size(); ++j) {
             auto& target = results[ids[j]];
@@ -133,7 +131,7 @@ void process_group(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, st
 }
 
 void run_worker(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, std::size_t group_size,
-                Capacity& capacity, WorkerResult& worker, std::vector<JobResult>& results) {
+                Capacity& capacity, WorkerResult& worker, std::vector<JobResult>& results, bool check_now) {
     const auto start = Clock::now();
     try {
         // The CUDA constructor selects the device on this host thread.
@@ -148,7 +146,7 @@ void run_worker(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, std::
         for (std::size_t i = 0; i < plan.jobs.size();) {
             const auto count = std::min(group_size, plan.jobs.size() - i);
             Capacity::Group reserved(capacity, count);
-            process_group(plan, jobs, i, count, *backend, worker, results);
+            process_group(plan, jobs, i, count, *backend, worker, results, check_now);
             i += count;
         }
     } catch (const std::exception& e) {
@@ -180,7 +178,7 @@ std::vector<ImageJob> ImageJob::synthetic(domain::MatrixConfig config, std::size
     return jobs;
 }
 
-std::vector<ImageJob> ImageJob::files(const std::string& path, bool directory) {
+std::vector<ImageJob> ImageJob::files(const std::string& path, bool directory, std::size_t limit) {
     const auto input = fs::u8path(path);
     std::vector<ImageJob> jobs;
     if (directory) {
@@ -190,6 +188,7 @@ std::vector<ImageJob> ImageJob::files(const std::string& path, bool directory) {
                 if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
             }
             if (ext == ".pgm" && entry.is_regular_file()) {
+                if (jobs.size() >= limit) throw std::length_error("batch exceeds benchmark job budget");
                 jobs.push_back({entry.path().u8string(), {}});
             }
         }
@@ -204,6 +203,7 @@ std::vector<ImageJob> ImageJob::files(const std::string& path, bool directory) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty()) continue;
             if (line.find('\0') != std::string::npos) throw std::invalid_argument("NUL in --input-list");
+            if (jobs.size() >= limit) throw std::length_error("batch exceeds benchmark job budget");
             jobs.push_back({(input.parent_path() / fs::u8path(line)).u8string(), {}});
         }
         if (list.bad()) throw std::runtime_error("cannot read --input-list " + path);
@@ -216,8 +216,11 @@ bool BatchResult::ok() const {
         [](const auto& worker) { return worker.error.empty(); });
 }
 
-BatchResult BatchExecutor::run(const BatchPlan& plan, const std::vector<ImageJob>& jobs) {
+BatchResult BatchExecutor::run(const BatchPlan& plan, const std::vector<ImageJob>& jobs,
+                               BatchComparison comparison) {
+    if (comparison == BatchComparison::paired) throw std::invalid_argument("batch has not yet been compared");
     BatchResult result;
+    result.comparison = comparison;
     result.jobs.resize(jobs.size());
     result.workers.resize(plan.workers.size());
     assign_owners(plan, result);
@@ -233,7 +236,8 @@ BatchResult BatchExecutor::run(const BatchPlan& plan, const std::vector<ImageJob
             try {
                 threads.emplace_back([&, i] {
                     const auto& worker = plan.workers[i];
-                    run_worker(worker, jobs, worker.batched ? group_size : 1, capacity, result.workers[i], result.jobs);
+                    run_worker(worker, jobs, worker.batched ? group_size : 1, capacity, result.workers[i],
+                               result.jobs, comparison == BatchComparison::in_worker);
                 });
             } catch (const std::system_error& e) {
                 result.workers[i].error = e.what();

@@ -27,5 +27,8 @@ struct Options {
 
 std::string_view usage();
 Options parse(int argc, char** argv);
+Options parse_workload(std::string_view command, execution::Options flags,
+                       std::optional<std::size_t> benchmark_job_limit = {});
+execution::Options read_flags(int argc, char** argv);
 
 } // namespace stegano::cli

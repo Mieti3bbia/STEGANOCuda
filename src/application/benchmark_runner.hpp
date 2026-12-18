@@ -46,6 +46,9 @@ class BenchmarkRunner {
         auto actual = timed(target, compute, samples.cuda, record);
         if (!expected) expected = timed(*reference, compute, samples.cpu, record);
         statistics::require_agreement(raw(*expected), raw(actual));
+        if (record && samples.capture_device_times) {
+            samples.device_times.push_back(target.device_run()->timings);
+        }
         return actual;
     }
 
@@ -65,6 +68,7 @@ public:
         report->cpu = {};
         report->cuda = {};
         report->speedup.reset();
+        report->device_times.clear();
         report->validate();
         auto samples = *report;
         samples.cpu.samples.reserve(samples.repetitions);

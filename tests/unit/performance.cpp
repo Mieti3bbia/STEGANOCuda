@@ -41,14 +41,17 @@ void comparisons() {
     execution::Performance p;
     p.warmup = 2;
     p.repetitions = 11;
+    p.capture_device_times = true;
     const auto run = [&] { application::AnalysisService::analyze(image, backend, &p); };
     run();
     check(backend.calls == 13 && p.cuda.samples.size() == 11 && p.cpu.samples.size() == 11,
           "warmup excluded from both series");
+    check(p.device_times.size() == 11, "capture one device timing per measured pair");
     for (unsigned fail : {1U, 7U, 13U}) {
         backend.calls = 0;
         backend.mismatch = fail;
         expect_error<std::runtime_error>("failed agreement must abort", run);
+        check(p.device_times.empty(), "discard device timings after failed comparison");
         check(backend.calls == fail && !p.speedup && p.cpu.samples.empty() && p.cuda.samples.empty(),
               "no stale samples or ratio after failed comparison");
     }

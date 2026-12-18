@@ -11,7 +11,7 @@ Università di Camerino · Track 3, Image Processing and Manipulation.
 [Prima prova](#1-prima-prova) · [Architettura UML](#2-architettura-uml) ·
 [Blocchi e thread](#3-dove-si-divide-il-lavoro) · [CUDA](#4-configurare-cuda) ·
 [Batch e multi-GPU](#elaborare-una-raccolta-con-batch) · [Altri comandi](#5-altri-comandi) · [Prestazioni](#6-speedup-ed-efficienza) ·
-[Roadmap](#roadmap-e-riferimenti)
+[Benchmark M07](#7-benchmark-m07) · [Roadmap](#roadmap-e-riferimenti)
 
 ## 1. Prima prova
 
@@ -25,7 +25,7 @@ al notebook. Esegui le celle in ordine.
 - **10** esegue i test. Cerca eventuali `Skipped` nei controlli CUDA.
 - **11a** permette di cambiare matrice, backend, blocchi e ripetizioni senza ricompilare.
 - **11d** verifica una raccolta su CPU e sulle GPU effettivamente disponibili.
-- **12** mostra speedup e distribuzione del lavoro fra i thread.
+- **12** confronta più configurazioni e genera grafici, JSON e CSV. Alla prima prova lascia `RUN_SCALING = False`.
 - **13** esporta i risultati. Imposta `DOWNLOAD = True` per scaricare lo ZIP.
 
 La [guida Colab](docs/colab_workflow.md) spiega come selezionare i sorgenti,
@@ -44,8 +44,9 @@ ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
 ```
 
 In PowerShell usa `.\build\cpu\steganocuda.exe` con Ninja oppure
-`.\build\cpu\Release\steganocuda.exe` con Visual Studio. La suite CPU comprende
-19 test, inclusi quelli sulla distribuzione del lavoro CUDA eseguibili senza GPU.
+`.\build\cpu\Release\steganocuda.exe` con Visual Studio. Per il comando
+`benchmark` serve Python 3.9 o successivo, rilevato da CMake. Con Python
+la suite CPU comprende 20 test. Gli altri 19 funzionano anche senza Python.
 
 ### Come leggere il primo risultato
 
@@ -483,17 +484,40 @@ la sezione 11d del notebook calcola speedup ed efficienza sullo stesso
 insieme di immagini. Usa il tempo dell'intero batch, inclusi lettura e
 controllo CPU, separato dalle misure sul singolo input.
 
+## 7. Benchmark M07
+
+Per confrontare più configurazioni con un solo comando, dalla radice esegui
+
+```sh
+./build/cpu/steganocuda benchmark --config benchmarks/configs/smoke.json --output results/benchmarks/prova-01
+```
+
+Scegli una cartella nuova a ogni esecuzione. Per misurare anche la GPU usa
+l'eseguibile della build CUDA. La prova breve usa immagini di 37 × 11 pixel.
+Serve a verificare il metodo. Per studiare dimensioni, blocchi, thread e
+trasferimenti su GPU scegli [scaling.json](benchmarks/configs/scaling.json).
+
+1. Apri **`cases.csv`**. Ogni riga identifica una richiesta. Sulla T4, 128 thread e 4 warp lineari danno lo stesso blocco. La seconda riga rimanda alla prima con `duplicate_of`.
+2. Guarda i **grafici SVG**. Un punto indica la mediana dei tempi e il segmento va dal primo al terzo quartile. Uno speedup inferiore a 1 indica che la CPU è stata più veloce.
+3. Per ricostruire il risultato, cerca lo stesso `id` in **`samples.csv`** per le ripetizioni, **`kernels.csv`** per i lanci e **`report.json`** per il piano completo e i controlli.
+
+Il tempo di `analyze` parte dall'immagine in memoria. Quello di `batch` include
+lettura o generazione, distribuzione del lavoro e creazione del JSON in memoria.
+M07 confronta i risultati fuori dagli intervalli cronometrati.
+La [guida ai benchmark](benchmarks/README.md) spiega come variare un parametro alla volta.
+
 ## Roadmap e riferimenti
 
-La [validazione M06 su Colab](docs/algorithm_traceability.md#m06-colab-validation)
-del 18 dicembre 2026 ha superato **19 test CPU e 4 test CUDA** su una Tesla T4.
-Le analisi delle sette immagini coincidono tra CPU e GPU. Il test
-`cuda.multi_gpu` richiede due GPU fisiche ed è stato saltato.
-La scalabilità su più GPU resta da misurare.
+La [validazione M07 su Colab](docs/algorithm_traceability.md#m07-colab-validation)
+del 18 dicembre 2026 ha superato **20 test CPU e 4 test CUDA** su una Tesla T4.
+La prova breve ha misurato cinque configurazioni e riconosciuto una richiesta
+equivalente. Per provare immagini più grandi nella stessa sessione, imposta
+`RUN_SCALING = True` e [riesegui le sezioni 12 e 13](docs/colab_workflow.md#validate-m07-on-colab).
+La scalabilità su più GPU resta da misurare. Il test `cuda.multi_gpu`
+richiede due GPU fisiche ed è stato saltato.
 
 | Prossima fase | Obiettivo |
 | --- | --- |
-| [M07](docs/milestones.md#m07-benchmarking) | Automatizzare benchmark, esportazioni e grafici. |
 | [M08A](docs/milestones.md#m08a-cpu-threading-and-scheduling) | Confrontare le politiche di assegnazione ai thread CPU. |
 | [M08B.1–M08B.7](docs/milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling) | Studiare lo scheduling statico e dinamico delle tile su una GPU, focus del [paper](docs/experiments.md#m08b-scheduling-study). |
 | [M09](docs/milestones.md#m09-final-integration) | Integrare i componenti e verificare la riproducibilità. |

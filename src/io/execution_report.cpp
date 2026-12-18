@@ -60,10 +60,10 @@ void tuning_json(JsonObject& out, const Launch& p) {
     if (t.uses_subgroups()) out.field("subgroup_size", t.subgroup);
 }
 
-void launch_json(JsonObject& out, const Launch& p, bool optimized) {
+void launch_json(JsonObject& out, const Launch& p, bool optimized, bool preview) {
     const auto work = work_distribution(p);
     out.field("kernel", name(p.kernel));
-    out.field("status", p.work_items ? "completed" : "no_work");
+    out.field("status", p.work_items ? (preview ? "planned" : "completed") : "no_work");
     out.field("geometry", p.spatial ? "2d" : "1d");
     out.field("grid_mode", name(p.mode));
     out.field("automatic_block", p.automatic_block);
@@ -155,20 +155,28 @@ void device_policy(JsonObject& out, const DeviceRun& d, bool optimized, std::str
         out.field("chunks", d.chunks);
         if (m.chunk_rows) out.field("chunk_rows_limit", m.chunk_rows);
         else out.null("chunk_rows_limit");
-        out.field("reused_slots", d.reused_slots);
-        out.field("reserved_device_bytes", d.reserved_bytes);
+        if (command != "preview") {
+            out.field("reused_slots", d.reused_slots);
+            out.field("reserved_device_bytes", d.reserved_bytes);
+        }
         out.field("pinned_staging_bytes", d.staging_bytes);
         out.field("overlap_requested", m.overlap);
         out.null("overlap_observed");
     } else {
         out.field("policy", "naive.v1");
-        out.field("aggregation", command == "generate" ? "none" : "global-atomics");
+        const bool fixture = command == "generate" || (command == "preview" && !d.launches.empty() &&
+                                                        d.launches.front().kernel == Kernel::fixture);
+        out.field("aggregation", fixture ? "none" : "global-atomics");
     }
     out.field("transfer", m.asynchronous ? "asynchronous" : "synchronous");
     out.field("host_memory", m.pinned ? "pinned" : "pageable");
     out.field("streams", m.streams);
     out.field("buffer_reuse", m.reuse);
 
+    if (command == "preview") {
+        out.null("timing_ms");
+        return;
+    }
     // These are diagnostics for the final invocation only. The paired
     // wall-time samples for speedup live in the separate performance object.
     out.object("timing_ms", [&](JsonObject& times) {
@@ -193,7 +201,7 @@ void detail::effective_json(JsonObject& out, std::string_view backend, const exe
         out.null("device");
     }
     out.objects("kernels", run ? run->launches.size() : 0, [&](JsonObject& kernel, std::size_t i) {
-        launch_json(kernel, run->launches[i], optimized);
+        launch_json(kernel, run->launches[i], optimized, command == "preview");
     });
 }
 

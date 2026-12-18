@@ -13,7 +13,7 @@ struct ImageJob {
     std::optional<domain::MatrixConfig> matrix;
 
     static std::vector<ImageJob> synthetic(domain::MatrixConfig config, std::size_t count);
-    static std::vector<ImageJob> files(const std::string& path, bool directory);
+    static std::vector<ImageJob> files(const std::string& path, bool directory, std::size_t limit = SIZE_MAX);
 };
 
 struct JobResult {
@@ -35,17 +35,23 @@ struct WorkerResult {
     double wall_ms{};
 };
 
+// The ordinary command checks each image immediately. Benchmarks compare
+// paired observations outside the timed interval, before publishing them.
+enum class BatchComparison { in_worker, pending, paired };
+
 struct BatchResult {
     std::vector<JobResult> jobs;
     std::vector<WorkerResult> workers;
     std::size_t succeeded{}, peak_in_flight{};
     double wall_ms{};
+    BatchComparison comparison{BatchComparison::in_worker};
     bool ok() const;
 };
 
 class BatchExecutor {
 public:
-    static BatchResult run(const execution::BatchPlan& plan, const std::vector<ImageJob>& jobs);
+    static BatchResult run(const execution::BatchPlan& plan, const std::vector<ImageJob>& jobs,
+                           BatchComparison comparison = BatchComparison::in_worker);
 };
 
 } // namespace stegano::application

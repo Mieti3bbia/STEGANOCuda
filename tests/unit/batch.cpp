@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "stegano/application/batch_benchmark.hpp"
 #include "stegano/application/batch_executor.hpp"
 #include "stegano/statistics/result_comparator.hpp"
 
@@ -22,10 +23,15 @@ BatchPlan planned(Options flags, std::size_t n = 7) {
 
 void selection() {
     const auto plan = planned({{"--gpu-count","3"}});
+    check(has_scaling_baseline(plan), "one-GPU reference for equal active worker settings");
+    check(!has_scaling_baseline(planned({})), "single GPU has no scaling ratio");
+    check(!has_scaling_baseline(planned({{"--devices","0,1"},{"--device-1-block-dim","128"}})),
+          "different launch policies preclude scaling");
     check(plan.workers.size() == 3 && plan.workers[2].config.device == 2, "visible order");
     check(plan.workers[0].jobs == IDs{0,1,2} && plan.workers[1].jobs == IDs{3,4} &&
           plan.workers[2].jobs == IDs{5,6}, "even contiguous partition and remainder");
     const auto quotas = planned({{"--devices","2,0,1"},{"--images-per-device","2,0,5"}});
+    check(!has_scaling_baseline(quotas), "exclude idle devices from scaling claims");
     check(quotas.workers[0].config.device == 2 && quotas.workers[0].jobs == IDs{0,1} &&
           quotas.workers[1].jobs.empty() && quotas.workers[2].jobs == IDs{2,3,4,5,6}, "ordered quotas");
     const auto rr = planned({{"--devices","1,0"},{"--gpu-count","2"},{"--schedule","round-robin"}});

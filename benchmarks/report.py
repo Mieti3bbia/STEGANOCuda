@@ -1,0 +1,137 @@
+"""Write large results one case at a time. Only verified observations enter plots."""
+
+import csv
+import json
+from collections import Counter
+from contextlib import ExitStack
+from html import escape
+
+INTERVALS = ("allocation_ms", "h2d_ms", "kernel_ms", "d2h_ms", "compute_path_ms")
+TIMINGS = ("wall_ms", "cpu_ms", "one_gpu_ms", "dispatch_ms", *INTERVALS)
+IDENTITY = ("run_id", "id", "algorithm", "backend", "scope")
+METRICS = ("images", "pixels", "gpu_count", "speedup", "speedup_status", "images_per_s", "pixels_per_s",
+           "throughput_status", "strong_scaling_speedup", "parallel_efficiency", "scaling_status")
+LAUNCH = ("kernel", "status", "instances", "geometry", "block_dim", "grid_dim", "blocks", "threads_per_block",
+          "launched_threads", "work_items", "threads_with_work", "thread_efficiency",
+          "load_balance_efficiency", "theoretical_occupancy", "traversal", "elements_per_thread",
+          "tile_width", "tile_height", "aggregation", "reduction", "memory_strategy")
+
+
+def encoded(data):
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+class Archive(ExitStack):
+    def __init__(self, path, header):
+        super().__init__()
+        self.path, self.header = path, header
+        self.totals = Counter()
+        self.plots = {}
+
+    def table(self, name, columns):
+        stream = self.enter_context((self.path / name).open("x", encoding="utf-8", newline=""))
+        writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        return writer
+
+    def __enter__(self):
+        self.path.mkdir(parents=True, exist_ok=False)
+        try:
+            self.report = self.enter_context((self.path / "report.json").open("x", encoding="utf-8"))
+            self.report.write(encoded(self.header)[:-1] + ("," if self.header else "") + '"cases":[\n')
+            self.cases = self.table("cases.csv", [
+                *IDENTITY, "status", "reason", "comparison", "duplicate_of", "plan_id", "requested",
+                "synthetic", "width", "height", "seed", "batch-size", "schedule", "streams",
+                "warmup", "repetitions", "preparation_ms", "setup_ms", *METRICS,
+                *(f"{t}_{s}" for t in TIMINGS for s in ("median", "q1", "q3", "iqr"))])
+            self.samples = self.table("samples.csv", [*IDENTITY, "repetition", *TIMINGS, "workers"])
+            self.kernels = self.table("kernels.csv", [*IDENTITY, "image_ids", "uuid", "sm_count", *LAUNCH])
+            return self
+        except Exception:
+            self.close()
+            raise
+
+    def record(self, row):
+        if self.totals:
+            self.report.write(",\n")
+        self.report.write(encoded(row))
+        self.report.flush()
+        self.totals[row["status"]] += 1
+        req, summary = row["requested"], row["summary"] or {}
+        basic = dict(run_id=self.header.get("run_id"), id=row["id"], backend=req["backend"], algorithm=req["algorithm"],
+                     scope=row.get("plan", {}).get("scope"))
+        times = {f"{t}_{k}": value for t in TIMINGS for k, value in summary.get(t, {}).items()}
+        parameters = {k: req.get(k) for k in ("synthetic", "width", "height", "seed", "batch-size", "schedule",
+                                               "streams", "warmup", "repetitions")}
+        self.cases.writerow({**row, **basic, "requested": encoded(req), **parameters, **summary, **times})
+        if row["status"] != "passed":
+            return
+        measurement = row["measurement"]
+        for sample in measurement["samples"]:
+            self.samples.writerow({**basic, **sample, "workers": encoded(sample.get("workers", []))})
+        if "effective" in measurement:
+            self.launches(basic, measurement["effective"], [0])
+        else:
+            for worker in row["result"]["workers"]:
+                for transfer in worker["transfers"]:
+                    self.launches(basic, transfer["effective"], transfer["image_ids"])
+        label = f'{basic["id"]}  ·  {basic["backend"]}'
+        key = basic["scope"], basic["algorithm"]
+        self.plots.setdefault(key, []).append((label, summary["wall_ms"], summary["speedup"]))
+
+    def launches(self, basic, effective, ids):
+        device = effective["device"]
+        for k in effective["kernels"]:
+            self.kernels.writerow({**basic, "image_ids": encoded(ids), "uuid": device["uuid"],
+                                   "sm_count": device["sm_count"], **k,
+                                   "block_dim": encoded(k["block_dim"]), "grid_dim": encoded(k["grid_dim"])})
+
+    def finish(self, footer):
+        figures = []
+        for (scope, method), points in self.plots.items():
+            for kind in ("time", "speedup"):
+                data = [p for p in points if kind == "time" or p[2] is not None]
+                for offset in range(0, len(data), 24):
+                    filename = f"{method}-{kind}-{1 + offset // 24}.svg"
+                    chart = plot(scope, method, kind, data[offset:offset + 24])
+                    (self.path / filename).write_text(chart, encoding="utf-8")
+                    figures.append(filename)
+        end = dict(footer, totals=dict(self.totals), figures=figures)
+        self.report.write("\n]," + encoded(end)[1:] + "\n")
+
+
+def plot(scope, method, kind, points):
+    """Horizontal dot plot, one timing boundary and operation per page."""
+    timing = kind == "time"
+    title = "Tempo mediano (ms)" if timing else "Speedup CPU / GPU (×)"
+    guide = ("Punto = mediana     Linea = intervallo Q1–Q3" if timing else
+             "Rapporto tra mediane     Linea tratteggiata a 1× = parità")
+    boundary = "calcolo su dati in memoria" if scope == "compute_wall" else "pipeline batch"
+    start = max(270, 36 + max(len(p[0]) for p in points) * 8)
+    width, height = start + 620, 136 + 34 * len(points)
+    high = max([p[1]["q3"] for p in points] + [1e-9]) if timing else max([1.0] + [p[2] for p in points])
+    scale = 492 / high
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+           f'viewBox="0 0 {width} {height}" font-family="Arial,sans-serif" fill="#192d43" font-size="13">',
+           f'<title>{title} · {method} · {boundary}</title>',
+           '<rect width="100%" height="100%" fill="white"/>',
+           f'<text x="20" y="34" font-size="21" font-weight="bold">{title} · {method}</text>',
+           f'<text x="20" y="59" fill="#435b74">{boundary.capitalize()}   |   {guide}</text>']
+    for i in range(5):
+        x = start + 123 * i
+        svg.append(f'<path d="M{x} 84 V{height-32}" stroke="#dbe4ed"/>')
+        svg.append(f'<text x="{x}" y="{height-12}" text-anchor="middle">{high*i/4:.3g}</text>')
+    if not timing:
+        svg.append(f'<path d="M{start+scale} 84 V{height-32}" stroke="#944c16" stroke-dasharray="4 3"/>')
+    for index, (label, values, speed) in enumerate(points):
+        y = 100 + 34 * index
+        value = values["median"] if timing else speed
+        x = start + value * scale
+        color = "#275fa5" if speed is None else "#007865"
+        svg.append(f'<text x="20" y="{y+5}">{escape(label)}</text>')
+        if timing:
+            a, b = start + values["q1"] * scale, start + values["q3"] * scale
+            svg.append(f'<path d="M{a} {y} H{b}" stroke="{color}" stroke-width="4"/>')
+        svg.append(f'<circle cx="{x}" cy="{y}" r="5" fill="{color}"/>')
+        svg.append(f'<text x="{width-18}" y="{y+5}" text-anchor="end">{value:.5g}</text>')
+    return "\n".join(svg + ["</svg>"])

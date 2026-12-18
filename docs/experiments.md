@@ -1,7 +1,7 @@
 # Experimental protocol
 
-**Single-input measurements are available.** The CLI can time a single
-configuration repeatedly. Controlled sweeps and pipeline timing remain planned. Build checks and lecture timings are excluded from
+**M07 provides [controlled sweeps](../benchmarks/README.md).** Use repeated
+single-image or batch measurements. Build checks and lecture timings are excluded from
 the research data. The [project specification](../Documents/SteganoCUDA_Project_Specification.pdf)
 defines the research questions and proposed experiments on pp. 2 and 9.
 
@@ -84,7 +84,7 @@ separately from timed runs. Plot median runtime and IQR against chunk size,
 speedup by workload, and per-block work distributions. Preserve seeds,
 configurations, raw samples and figure inputs.
 
-## Planned sweep design
+## M07 sweep design
 
 Follow the [M07 acceptance criteria](milestones.md#m07-benchmarking).
 Change one quantity at a time for controlled comparisons. For a fixed
@@ -157,9 +157,26 @@ The [summary](../src/execution/performance.cpp) retains both series in
 acquisition order. Quantiles interpolate linearly at zero-based index
 `(n - 1) q`. IQR is Q3 minus Q1. Speedup divides median CPU time by
 median CUDA time and retains slowdowns. Zero medians prevent division.
-Use Release builds for comparisons. The exposed CUDA event breakdown is
-for the final call only. The [Performance Colab run](algorithm_traceability.md#performance-colab-validation)
+Use Release builds for comparisons. For the original single-command execution report,
+the CUDA event breakdown covers the final invocation. M07 keeps the
+intervals of every measured repetition in `samples.csv`. The [Performance Colab run](algorithm_traceability.md#performance-colab-validation)
 provides the first paired samples. Each CUDA backend has its own CPU series.
+
+### M07 batch measurements
+
+The [batch runner](../src/application/batch_benchmark.cpp) alternates CPU
+and target order. It reads or generates the same images for each pipeline,
+starts fresh workers and serializes the result to memory. This includes
+worker and workspace setup. The timer stops before checking paired raster
+identities and integer results. M06 section 11d uses a different boundary
+that includes validation. Keep the two series separate.
+
+For scaling, the first device also processes all jobs. A strong scaling
+ratio requires matching worker settings apart from device selection, at
+least two distinct physical GPUs, work on each GPU and exact agreement.
+Review the recorded hardware before interpreting heterogeneous results.
+Each worker's event sums describe work across its streams. Use the host
+pipeline time for speedup, including in overlapping runs.
 
 ## Metrics and hardware evidence
 

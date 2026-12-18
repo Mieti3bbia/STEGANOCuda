@@ -8,7 +8,7 @@ M05 implements FR06 and [passed the three-backend comparison](#m05-colab-validat
 The [single-input timing extension](#single-input-speedup-and-work-distribution)
 covers part of FR08. M06 implements FR07 with [host checks](#m06-batch-validation)
 and [one verified GPU](#m06-colab-validation). Multi-GPU validation remains open.
-Broader FR08 sweeps remain planned.
+M07 implements [the FR08 benchmark workflow](#m07-benchmark-validation).
 The CPU and CUDA smoke tests cover toolchain
 and device discovery separately. Use the [source inventory](source_inventory.md)
 to identify the reviewed versions of P01–P20 and T01–T07.
@@ -33,7 +33,7 @@ identify the checks required before claiming backend equivalence.
 | UC-01–03, FR05 (M04) | Serial CPU and naive CUDA. Specification §5 variant V2, T01–T02 | `src/compute/cuda/cuda_backend.cu`, `src/compute/cuda/kernels/naive.cuh`, `src/execution/` | `execution.launch`, `execution.matrix`, `cli.execution`, `build.cuda` and `cuda.agreement` |
 | UC-01–03, FR06 (M05) | [Optimized CUDA](#m05-optimized-cuda). Specification §5, P11, P13–P14, T01–T04 | `src/compute/cuda/kernels/optimized.cuh`, `src/compute/cuda/optimized_pipeline.cuh`, `src/execution/optimization.cpp` | `execution.optimization`, `cli.execution`, `cuda.optimized` |
 | UC-04, FR07 | Bounded independent jobs, stable per-image results. Specification §6.1, P15–P16 and T06 | `src/application/batch_executor.cpp`, `src/execution/batch.cpp`, `src/compute/cuda/optimized_pipeline.cuh`, `src/io/batch_report.cpp` | `execution.batch`, `cli.batch`, `cuda.batch` and `cuda.multi_gpu` |
-| UC-05, FR08 (partial) | [Single-input timing and validation](#single-input-speedup-and-work-distribution). Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.hpp`, `src/execution/performance.cpp`, `src/statistics/result_comparator.cpp`, `src/io/execution_report.cpp` | `execution.performance`, `execution.optimization`, `cli.execution`, `cli.fixture`, `cuda.optimized`. Sweeps and CSV remain planned. |
+| UC-05, FR08 | [Single-input timing and validation](#single-input-speedup-and-work-distribution). Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.hpp`, `src/execution/performance.cpp`, `src/statistics/result_comparator.cpp`, `src/io/execution_report.cpp` | `execution.performance`, `execution.optimization`, `cli.execution`, `cli.fixture`, `cuda.optimized`. The [sweep driver](../benchmarks/run.py) and [batch runner](../src/application/batch_benchmark.cpp) are covered by `cli.benchmark` and notebook section 12. |
 
 ## M01 validation
 
@@ -609,7 +609,62 @@ one optimization or establish performance at larger resolutions.
 
 Compute Sanitizer and Nsight Compute were disabled. Achieved occupancy was
 unmeasured. The single GPU leaves `parallel_efficiency` null with status
-`single_gpu`. The [M07 benchmarks](milestones.md#m07-benchmarking) remain open.
+`single_gpu`. See the subsequent [M07 benchmarks](#m07-benchmark-validation) for sweeps.
+
+## M07 benchmark validation
+
+[UC-05 and FR08](milestones.md#m07-benchmarking) reuse the ordinary workload
+parser and device launch planner. `benchmarks/sweep.py` expands requests and
+`src/cli/benchmark_point.cpp` prepares and measures one candidate. The
+[driver](../benchmarks/run.py) checks identities and computes medians, IQR,
+throughput and ratios. [Exports](../benchmarks/report.py) include CSV, JSON
+and SVG. The [example configurations](../benchmarks/README.md) are inputs.
+
+- Local Release and strict Debug builds passed all 20 CPU tests.
+  `cli.benchmark` covers the four operations, bounded expansion, aliases,
+  intentional repeats, invalid requests, output protection, raw samples
+  and an injected disagreement. Fixed numerical examples and synthetic
+  device identities test formulas and eligibility only.
+- Colab section 12 checks actual CUDA launches, a warp alias, optimized
+  aggregation, packed batches, sample counts and timing arithmetic.
+
+### M07 Colab validation
+
+Run `20261218T162314Z_23f1a7fd4b5c_83jkajcs` on 18 December 2026 used
+a Release build with GCC 13.3.0, CUDA 13.0.88 and one Tesla T4 (40 SMs).
+The source was a working-tree snapshot. The following digests identify the two archives.
+
+| Archive | SHA-256 |
+| --- | --- |
+| M07 source | `23f1a7fd4b5ceaab85eafe9e9b4357e8d6881d6aee173e0657f7045e76c99314` |
+| Colab diagnostics | `47e68b42a6cb74091fb6b223e06d48907593f9e8d936b367280c36d7488b14a4` |
+
+All 20 CPU tests and four CUDA tests passed. Only `cuda.multi_gpu` was
+skipped. A local serial replay matched the seven GPU raster IDs and analyses
+for seeds 42–48. The [smoke configuration](../benchmarks/configs/smoke.json)
+produced five measured cases in `m07-smoke-e953c8a8`. The sixth request,
+`naive.2.1`, specified four warps of 32 threads, equivalent to the 128-thread
+block in `naive.1.1`. The driver retained the alias without timing it twice.
+
+Section 12 excluded one warm-up per case. Recomputing medians, quartiles
+and speedups from all 50 measured samples confirmed the JSON and CSV results.
+The four SVG plots separate single-image analysis from batch processing.
+Each speedup divides the paired CPU median by the CUDA median for that case.
+The standalone CPU rows have their own samples.
+
+| Case | Timing scope | Paired CPU median (ms) | CUDA median (ms) | CUDA IQR (ms) | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `naive.1.1` | `compute_wall` | 0.0060035 | 0.2201535 | 0.04673575 | 0.02727× |
+| `partial.1.1` | `compute_wall` | 0.0055905 | 0.2029990 | 0.03834675 | 0.02754× |
+| `packed.1.1` | `pipeline_wall` | 0.3642225 | 1.4007815 | 0.10609075 | 0.26001× |
+
+Each image contained only 37 × 11 pixels. In `partial.1.1`, median allocation
+time alone was 0.07498 ms. The packed benchmark grouped seven images into
+transfers of 3, 3 and 1. Section 11d timed a single validation run with four
+slots and inline CPU checks. Its wall time has a different scope.
+Section 11c measured occupancy on a separate launch (24.89% for
+`shared_histogram`, 23.03% for `rs`). The [extended scaling experiment](colab_workflow.md#validate-m07-on-colab)
+was disabled and multi-GPU efficiency remains unmeasured.
 
 ## M06 batch validation
 
