@@ -108,6 +108,15 @@ int main(int argc, char** argv) try {
     const auto tiny = io::PgmCodec::read(root / "tiny.pgm");
     const auto odd = synthetic_matrix({"uniform",103,17,42,{}});
     const auto constant = synthetic_matrix({"constant",511,31,{},255});
+    for (const auto* name : {"cuda-naive", "cuda-optimized"}) {
+        auto worker = compute::make_backend(name);
+        Performance p;
+        application::AnalysisService::analyze(odd, *worker, &p);
+        check(p.cpu.samples.size() == p.repetitions && p.cuda.samples.size() == p.repetitions,
+              "incomplete measured CPU/GPU pairs");
+        check(p.speedup && *p.speedup > 0 && *p.speedup == *p.cpu.median / *p.cuda.median,
+              "expected verified speedup including possible slowdown");
+    }
     const Options tiled{{"--traversal","tiled"},{"--tile-width","17"},{"--tile-height","5"},
                         {"--block-dim","7,5"},{"--grid-dim","2,auto"}};
     const Options linear{{"--threads-per-block","3"},{"--num-blocks","2"},{"--elements-per-thread","4"}};

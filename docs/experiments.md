@@ -1,7 +1,7 @@
 # Experimental protocol
 
-**Planned for UC-05.** There is no benchmark executable, workload data or
-speedup measurements. Build checks and lecture timings are excluded from
+**Single-input measurements are available.** The CLI can time a single
+configuration repeatedly. Controlled sweeps and pipeline timing remain planned. Build checks and lecture timings are excluded from
 the research data. The [project specification](../Documents/SteganoCUDA_Project_Specification.pdf)
 defines the research questions and proposed experiments on pp. 2 and 9.
 
@@ -31,9 +31,39 @@ not results. External datasets require documented permission and conversions.
 The [execution configuration architecture](execution_configuration.md)
 defines legal shapes and workload ownership. M04 compares linear and spatial
 indexing on one GPU. M05 introduces eligible transfer and overlap strategies.
-M06 assigns whole images to distinct GPUs with bounded in-flight data, one
-worker per device and stable output order. M08 adds CPU threading and dynamic
-assignment. Splitting one image across GPUs, JPEG and DCT remain extensions.
+M06 will assign whole images to distinct GPUs with bounded in-flight data, one
+worker per device and stable output order. M08A adds CPU threading and dynamic
+CPU scheduling. Splitting one image across GPUs, JPEG and DCT remain extensions.
+
+## M08B scheduling study
+
+**RQ6. When does dynamic tile assignment repay its coordination cost on one GPU?**
+Follow the [seven stages](milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling).
+Use M07 to compare static contiguous, static cyclic and dynamic claims with
+the same block count, block shape, tile size, input, aggregation and timing
+scope. Include one block per tile as a separate baseline. Sweep chunk size
+at fixed tile size, then vary tile size at fixed chunk size.
+
+Compare constant, uniform random and spatially mixed regions. For histogram
+contention, rearrange the same pixels to preserve global bin counts. Recompute
+the CPU reference for each layout because RS depends on pixel order.
+
+| Metric | Definition |
+| --- | --- |
+| Scheduling speedup | Median static time / median dynamic time for each named static baseline |
+| Throughput | Pixels processed per elapsed second for the declared timing scope |
+| Task distribution | Actual tiles and useful items per block, including idle blocks |
+| Load balance efficiency | Mean / maximum useful items per block |
+| Workload imbalance | Maximum / mean useful items per block minus one |
+| Coefficient of variation | Population standard deviation / mean useful items per block |
+| Atomic queue access count | Count claim attempts, distinguishing successful and exhausted claims |
+| Scheduling overhead | Estimate coordination cost with matched control runs. Report total runtime differences separately. |
+
+Use pixels for histogram work and complete groups for RS. Leave undefined
+ratios null. Item counts describe assignments, not time spent. Collect traces
+separately from timed runs. Plot median runtime and IQR against chunk size,
+speedup by workload, and per-block work distributions. Preserve seeds,
+configurations, raw samples and figure inputs.
 
 ## Planned sweep design
 
@@ -88,10 +118,39 @@ profiling sessions from timed comparisons. Compare matching boundaries.
 Use host makespan across joined workers. Overlapping device durations cannot
 be added to obtain elapsed time.
 
+### Current single-input measurements
+
+The [runner](../src/application/benchmark_runner.hpp) uses one process and
+one backend instance per implementation. The resident image, configuration,
+trial seed and shared host interpretation are identical for each pair.
+It alternates CPU-first and CUDA-first, starting with CPU for the first
+warmup. Each host interval uses `steady_clock`. It includes backend planning,
+any recurring allocations, transfers, synchronization, aggregation and the
+common result construction. For generation this includes fingerprinting
+the generated raster. For verification this includes the observed raster
+fingerprint and fidelity interpretation. Initial backend construction,
+input preparation, manifest prechecks, agreement checks and I/O are excluded.
+Buffer reuse follows the selected policy, including across warmups.
+
+The CLI validates every pair, including warmups, by exact agreement on
+counts or generated pixels. A failed comparison aborts publication.
+The [summary](../src/execution/performance.cpp) retains both series in
+acquisition order. Quantiles interpolate linearly at zero-based index
+`(n - 1) q`. IQR is Q3 minus Q1. Speedup divides median CPU time by
+median CUDA time and retains slowdowns. Zero medians prevent division.
+Use Release builds for comparisons. The exposed CUDA event breakdown is
+for the final call only. The [Performance Colab run](algorithm_traceability.md#performance-colab-validation)
+provides the first paired samples. Each CUDA backend has its own CPU series.
+
 ## Metrics and hardware evidence
 
 - CPU speedup is serial CPU time divided by variant time. Throughput is
   completed images or samples per elapsed second.
+- For one launch, thread efficiency divides threads assigned any item by
+  launched threads. Load balance efficiency divides mean items per launched
+  thread by the largest assignment. Both count logical items, ignoring
+  differences in instruction count, memory contention and synchronization.
+  Neither indicates measured SM utilization. See the [worked example](../README.md#6-speedup-ed-efficienza).
 - Strong scaling is single-GPU time divided by time on p GPUs for the same
   workload. Efficiency is that ratio divided by p. For weak scaling hold the
   work per GPU constant and report total work and wall time.

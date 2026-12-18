@@ -1,473 +1,229 @@
 # SteganoCUDA
 
-A research project for the MSc in Computer Science at the University of Camerino,
-**Parallel and Distributed Programming · Track 3 — Image Processing and Manipulation**.
+SteganoCUDA analizza immagini in scala di grigi e confronta le prestazioni
+di CPU seriale e CUDA. Cerca regolarità statistiche compatibili con la
+sostituzione del bit meno significativo dei pixel (LSB). **Un singolo
+indicatore non dimostra la presenza di un messaggio nascosto.**
 
-**Inizia qui** · [Come leggere il codice](#come-leggere-il-codice) · [Dove si divide il lavoro?](#3-dove-si-divide-il-lavoro) · [Build and test](#build-and-test) · [Colab](notebooks/SteganoCUDA_Colab.ipynb) · [Repository map](#architecture-and-repository-map)
+Progetto di *Parallel and Distributed Programming*, MSc in Computer Science,
+Università di Camerino · Track 3, Image Processing and Manipulation.
 
-The project will compare equivalent sequential CPU, naive CUDA, optimized CUDA
-and multi-GPU implementations of classical image statistics. Research questions
-include the cost of data transfers, histogram contention, reductions and batch
-scaling. The CLI analyzes a single image without a cover image or
-annotations. Statistical indicators alone cannot establish that an image
-contains hidden information. Ground truth belongs only to controlled, reproducible
-experiments. All application processing is classical, with no AI or ML.
+[Prima prova](#1-prima-prova) · [Architettura UML](#2-architettura-uml) ·
+[Blocchi e thread](#3-dove-si-divide-il-lavoro) · [CUDA](#4-configurare-cuda) ·
+[Altri comandi](#5-altri-comandi) · [Prestazioni](#6-speedup-ed-efficienza) ·
+[Roadmap](#roadmap-e-riferimenti)
 
-**M05 · Optimized CUDA.** The
-`cuda-optimized` backend adds configurable histogram and reduction variants,
-tile traversal, reusable buffers and pinned multi-stream transfers on one GPU.
-The [17 December 2026 Colab run on one Tesla T4](docs/algorithm_traceability.md#m05-colab-validation)
-passed all 16 CPU and three CUDA tests without skips. Optimized results
-matched serial CPU and naive CUDA. Speedup remains unmeasured.
-See the [local checks](docs/algorithm_traceability.md#m05-local-validation)
-and [Colab reproduction steps](docs/colab_workflow.md#validate-m05-on-colab).
-That run identifies the original M05 snapshot. The subsequent refactoring
-shares one work mapping between the planner, GPU launch and host tests.
+## 1. Prima prova
 
-<details>
-<summary>Earlier milestones and validation records (M01–M04)</summary>
+### Su Google Colab
 
-**M04 · Naive CUDA validated on one Tesla T4.** On 17 December 2026 the
-[independent Colab run](docs/algorithm_traceability.md#m04-colab-validation)
-passed all 15 CPU tests and both CUDA tests without skips. The four GPU
-kernels matched the serial reference for histogram counts, RS tallies,
-controlled fixtures and fidelity. The CLI checks every GPU result against
-the CPU before publishing it. See the [local checks](docs/algorithm_traceability.md#m04-local-validation)
-and [Colab reproduction steps](docs/colab_workflow.md#validate-m04-on-colab).
+Apri [SteganoCUDA_Colab.ipynb](notebooks/SteganoCUDA_Colab.ipynb).
+Nella sezione 01 scegli `MODE = "cpu"` oppure `MODE = "cuda"` se hai attivato
+una GPU. Seleziona la revisione Git o lo ZIP dei sorgenti corrispondente
+al notebook. Esegui le celle in ordine.
 
-**M03 · Controlled experiments.** The sequential CPU generates reproducible
-synthetic PGM fixtures and verifies saved samples against the matching cover
-and manifest. [All 12 CPU tests passed locally](docs/algorithm_traceability.md#m03-local-validation)
-in Release, Debug and a sanitizer build. The [independent Colab CPU run](docs/algorithm_traceability.md#m03-colab-validation)
-also passed all 12 tests on 15 December 2026.
+- **10** esegue i test. Cerca eventuali `Skipped` nei controlli CUDA.
+- **11a** permette di cambiare matrice, backend, blocchi e ripetizioni senza ricompilare.
+- **12** mostra speedup e distribuzione del lavoro fra i thread.
+- **13** esporta i risultati. Imposta `DOWNLOAD = True` per scaricare lo ZIP.
 
-**M02 · Sequential CPU analysis.** The C++17 CLI validates, inspects, copies
-and analyzes 8-bit grayscale PGM files. The CPU reference computes a histogram,
-the pair score Q, a chi-square statistic and upper tail, and regular/singular
-(RS) counts with an estimated rate when admissible. All eight CPU tests passed
-locally and in an [independent Colab Release run](docs/algorithm_traceability.md#m02-colab-validation)
-on 15 December 2026. Both fixtures matched their expected results.
+La [guida Colab](docs/colab_workflow.md) spiega come selezionare i sorgenti,
+ripetere una prova e conservare i risultati.
 
-**M01 independently validated on Google Colab.** Commit
-`080724791a2fc42912910b2c51dca2faf7991597` passed 4/4 CPU tests and
-5/5 tests in the CUDA-enabled build on one Tesla T4. Both CLIs ran.
-See the [validation record](docs/algorithm_traceability.md#m01-validation)
-for the environment and scope.
+### In locale con la CPU
 
-</details>
-
-## Come leggere il codice
-
-**Parti da `analyze`.** Data un'immagine in scala di grigi, il programma cerca
-regolarità statistiche che possono essere compatibili con la sostituzione del
-bit meno significativo dei pixel. Il risultato da solo non dimostra che ci sia
-un messaggio nascosto.
-
-Il *backend* è l'implementazione che esegue i conteggi. Puoi cambiare chi
-conta (CPU o GPU) e come si divide il lavoro. A parità di immagine i
-conteggi devono restare identici.
-
-| Che cosa osserviamo | Lavoro da distribuire | Risultato calcolato sulla CPU |
-| --- | --- | --- |
-| Istogramma | Ogni pixel incrementa uno dei 256 contatori di intensità. Per esempio, un pixel di valore 42 incrementa la casella 42. | Confrontando coppie di caselle come 42 e 43 si ricavano Q, chi-quadrato e p-value. |
-| Analisi RS | Per ogni gruppo di quattro pixel consecutivi sulla stessa riga si misura se una modifica controllata fa aumentare, diminuire o lascia invariata la variazione tra pixel vicini. | Da quattro serie di tre conteggi si ricava, quando possibile, una stima in bit per pixel. |
-
-**Percorso di lettura** · [Scelta del backend](#1-quale-codice-viene-eseguito) · [Ordine delle chiamate](#2-quando-interviene-la-cpu) · [Suddivisione del lavoro](#3-dove-si-divide-il-lavoro) · [Esempio con immagine](#4-segui-un-pixel) · [Opzioni avanzate](#5-cosa-cambia-con-cuda-optimized)
-
-### 1. Quale codice viene eseguito?
-
-Il notebook prepara il comando. [`main.cpp`](src/cli/main.cpp) legge gli argomenti,
-[`parse_config`](src/execution/config.cpp) controlla le opzioni e
-[`make_backend`](src/compute/backend_factory.cpp) sceglie l'implementazione.
-Anche un eseguibile compilato con CUDA usa la CPU se ometti `--backend`.
-
-```mermaid
-flowchart TD
-    A["analyze · immagine PGM o matrice sintetica"] --> B{"Backend selezionato"}
-    B -->|cpu / cpu-serial| C["CpuSerialBackend"]
-    B -->|cuda-naive| D["CudaBackend · percorso diretto"]
-    B -->|cuda-optimized| E["CudaBackend · percorso a fasce"]
-    C --> F["Cicli sui pixel e sui gruppi RS"]
-    D --> G["Buffer e kernel naive"]
-    E --> H["Workspace e kernel optimized"]
-    G --> I{"Conteggi uguali alla CPU?"}
-    H --> I
-    I -->|No| X["Errore di confronto"]
-    I -->|Sì| J["StatisticsInterpreter"]
-    F --> J
-    J --> K["Report statistico"]
-```
-
-| Backend | Dove iniziare | Come conta |
-| --- | --- | --- |
-| `cpu` | [`CpuSerialBackend::analyze_raw`](src/compute/cpu/cpu_serial_backend.cpp) | Un ciclo sull'intera sequenza di pixel, poi un ciclo per righe e gruppi. Nessun blocco CUDA. |
-| `cuda-naive` | [`CudaBackend::analyze_raw`](src/compute/cuda/cuda_backend.cu) → [`naive::cursor`](src/compute/cuda/kernels/naive.cuh) | Carica l'immagine intera. I thread aggiornano direttamente i contatori globali con operazioni atomiche, che impediscono di perdere incrementi simultanei. |
-| `cuda-optimized` | [`gpu::execute`](src/compute/cuda/optimized_pipeline.cuh) → [`optimized::traverse`](src/compute/cuda/kernels/optimized.cuh) | Può dividere l'immagine in fasce e combinare i risultati locali prima di aggiornare i contatori globali. Con le impostazioni predefinite usa una fascia, un istogramma condiviso per blocco e la riduzione RS `shuffle`. |
-
-### 2. Quando interviene la CPU?
-
-Segui le frecce dall'alto in basso. [`AnalysisService`](src/application/analysis_service.cpp)
-chiede al backend i **conteggi interi** (`RawAnalysis`). Solo se il backend è
-CUDA, riesegue i conteggi sulla CPU e li [confronta](src/statistics/result_comparator.cpp).
-Il diagramma prosegue fino al report per le esecuzioni che superano il controllo.
-
-```mermaid
-sequenceDiagram
-    participant CLI as main.cpp
-    participant S as AnalysisService
-    participant G as CudaBackend
-    participant C as CpuSerialBackend
-    participant I as StatisticsInterpreter
-    CLI->>S: analyze(immagine, backend)
-    alt Backend CPU
-        S->>C: analyze_raw(immagine)
-        C-->>S: Istogramma e conteggi RS
-    else Backend CUDA naive o optimized
-        S->>G: analyze_raw(immagine)
-        G-->>S: Conteggi GPU
-        S->>C: analyze_raw(stessa immagine)
-        C-->>S: Conteggi di riferimento
-        S->>S: require_agreement sui conteggi
-    end
-    S->>I: interpret(dimensioni, backend, conteggi)
-    I-->>S: Statistiche e stati di validità
-    S-->>CLI: AnalysisResult
-```
-
-È per questo che in `esecuzione.json` puoi leggere insieme
-`effective.backend = cuda-optimized` e `comparison.reference = cpu-serial`.
-Il tempo `kernel_event_sum` riguarda i kernel. La verifica CPU e
-[l'interpretazione statistica](src/statistics/statistics_interpreter.cpp)
-avvengono dopo il ritorno del backend CUDA.
-
-### 3. Dove si divide il lavoro?
-
-**Apri prima [`resolve_grid()`](src/execution/launch.cpp#L132)** per vedere
-quanti blocchi la CPU decide di lanciare. **Poi apri
-[`Mapping::visit()`](include/stegano/execution/traversal.hpp#L48)** per vedere
-quali pixel o gruppi elabora ogni thread sulla GPU con `cuda-optimized`.
-Con `cuda-naive` quel secondo passaggio è in [`cursor()`](src/compute/cuda/kernels/naive.cuh#L20).
-
-Nel percorso ottimizzato ci sono tre livelli. **Una fascia** contiene righe
-intere dell'immagine. **Un blocco** è un gruppo di thread che collabora
-su una o più regioni della fascia. **Un thread** elabora gli elementi che
-gli spettano in ciascuna regione. Un elemento è un pixel per l'istogramma
-oppure un gruppo di quattro pixel per RS.
-
-```mermaid
-flowchart TD
-    A["partition · divide le righe in fasce"] --> B["prepare_band · pianifica i kernel"]
-    B --> C{"Quale dominio?"}
-    C -->|Istogramma| D["Larghezza in pixel"]
-    C -->|RS| E["Gruppi completi per riga"]
-    D --> F["resolve_block · thread per blocco"]
-    E --> F
-    F --> G["resolve_grid chiama make_mapping per calcolare la copertura"]
-    G --> H{"Come scegliere la griglia?"}
-    H -->|auto| I["Calcola entrambi gli assi"]
-    H -->|manual| J["Usa la griglia richiesta"]
-    H -->|hybrid| K["Fissa un asse in 2D o limita X in 1D"]
-    I --> L["Chunk::launch · lancia il kernel"]
-    J --> L
-    K --> L
-    L --> M["GPU · Mapping::visit assegna gli indici ai thread"]
-```
-
-Il diagramma segue i due kernel principali quando hanno lavoro da svolgere.
-Per immagini larghe meno di quattro pixel RS registra `no_work` e salta il lancio.
-
-| Passo | Componente da aprire | Cosa cercare |
-| --- | --- | --- |
-| 1 · Fasce | [`partition()`](src/execution/optimization.cpp#L148) | Con uno stream e senza `--chunk-rows`, l'unica fascia è l'immagine intera. |
-| 2 · Piano | [`resolve()`](src/execution/launch.cpp#L197) | Calcola `columns` e `rows`. Poi [`resolve_block()`](src/execution/launch.cpp#L55) decide i thread e [`resolve_grid()`](src/execution/launch.cpp#L132) decide i blocchi. |
-| 3 · Lancio | [`Chunk::launch()`](src/compute/cuda/optimized_pipeline.cuh#L152) | In `<<<grid, block, bytes, stream>>>` riconosci la griglia, il blocco, i byte di memoria condivisa dinamica per blocco e lo stream. |
-| 4 · Assegnazione | [`Mapping::visit()`](include/stegano/execution/traversal.hpp#L48) | Il ciclo `tile` sceglie le regioni del blocco. Il ciclo `item` sceglie gli elementi del thread. La chiamata `fn(...)` usa ogni indice valido. |
-| 5 · Calcolo | [`shared_histogram()`](src/compute/cuda/kernels/optimized.cuh#L64) e [`rs()`](src/compute/cuda/kernels/optimized.cuh#L178) | Cerca `traverse(work, ...)` per vedere quale operazione viene eseguita sull'indice assegnato. |
-
-Vedi anche la [guida per seguire le chiamate in VS Code](docs/execution_configuration.md#dai-pixel-ai-thread).
-
-### 4. Segui un pixel
-
-Riproduci la geometria di un'immagine **570 × 428** con una matrice sintetica.
-Il contenuto dei pixel cambia, la suddivisione dipende dalle dimensioni.
-Usa la [build CUDA](#optional-cuda-build) e un percorso di output libero.
-
-```bash
-./build/cuda/steganocuda analyze --synthetic gradient --width 570 --height 428 \
-  --backend cuda-optimized --geometry 2d --block-dim 16,16 --grid-mode auto \
-  --aggregation-strategy block --reduction-strategy shuffle --elements-per-thread 1 \
-  --execution-output build/griglia-auto.json
-```
-
-In 2D **X indica le colonne e Y le righe**. `THREAD_X × THREAD_Y` determina
-i thread **dentro** un blocco, qui 16 × 16 = 256. `BLOCCHI_X × BLOCCHI_Y`
-determina i blocchi **nella griglia**. In modalità `auto` il notebook omette
-questi ultimi due valori. La CLI calcola una griglia per ciascun *kernel*,
-cioè la funzione che i thread eseguono sulla GPU.
-
-| Kernel | Elementi da contare | Griglia automatica | Blocchi |
-| --- | ---: | ---: | ---: |
-| Istogramma | 570 × 428 = 243.960 pixel | 36 × 27 | 972 |
-| RS | 142 × 428 = 60.776 gruppi | 9 × 27 | 243 |
-
-Per l'istogramma servono 36 blocchi in X perché 35 × 16 coprono solo 560
-colonne. Per RS bastano 9 blocchi in X perché 570 pixel formano 142 gruppi
-completi. I due pixel residui di ogni riga contano solo per l'istogramma.
-
-**Prova a cambiare una sola impostazione.** Sostituisci `--grid-mode auto`
-con `--grid-mode manual --grid-dim 32,8` e salva in `build/griglia-manual.json`.
-Ora la CPU lancia ciascun kernel con 256 blocchi. Seguiamo il primo elemento
-del thread `(3,4)` del blocco `(2,1)`. Le coordinate partono da zero.
-
-| Nel codice CUDA | Valore | Significato |
-| --- | --- | --- |
-| `gridDim` | `(32,8)` | Numero di blocchi lungo X e Y |
-| `blockIdx` | `(2,1)` | Posizione del blocco nella griglia |
-| `blockDim` | `(16,16)` | Numero di thread lungo X e Y nel blocco |
-| `threadIdx` | `(3,4)` | Posizione del thread nel blocco |
-
-Con queste impostazioni, la prima coordinata è
-`(2×16 + 3, 1×16 + 4) = (35,20)`. Per l'**istogramma**, il thread legge
-il pixel di indice `20×570 + 35 = 11.435`. Nel [gradiente di prova](src/domain/matrix.cpp)
-quel pixel vale 15, quindi incrementa il contatore 15. Per **RS**, la stessa
-coordinata indica il gruppo 35 della riga 20, che comprende le colonne da
-`35×4 = 140` a `143`.
-
-**Come fa una griglia più piccola a coprire tutta l'immagine?** Il ciclo
-`tile` di `Mapping::visit()` fa avanzare il blocco di una griglia alla volta.
-Per questo `ELEMENTI_PER_THREAD = 1` indica un elemento per visita. Uno stesso
-thread può fare più visite.
-
-| Modalità | Pixel dell'istogramma assegnati a quel thread |
-| --- | --- |
-| Automatica | Solo `(35,20)`. Il passo successivo supera il bordo. |
-| Manuale | X = 35 e 547, su ognuna delle righe Y = 20, 148, 276 e 404. Il passo è 32×16 = 512 in X e 8×16 = 128 in Y. |
-
-Apri `effective.kernels` nei due JSON e confronta `grid_dim`, `block_dim` e
-`work_items`. Cambiano le griglie, mentre i conteggi restano identici.
-**Senza GPU**, puoi mettere un breakpoint in [`image_example()`](tests/unit/optimization.cpp#L91)
-ed eseguire `test_optimization` in Debug. `check_coverage()` verifica che
-ogni elemento sia visitato esattamente una volta in entrambe le configurazioni.
-
-### 5. Cosa cambia con cuda-optimized?
-
-Nell'esempio, `AGGREGAZIONE = block` fa contare i pixel di ciascun blocco
-in un istogramma locale. `shared_histogram` somma i risultati nell'istogramma
-globale. Se scegli `partial`, i blocchi salvano i risultati separatamente e
-un kernel aggiuntivo, `merge`, li somma. La scelta `RIDUZIONE = shuffle`
-riguarda invece RS e stabilisce come i thread combinano i loro conteggi.
-
-Questo diagramma entra nella chiamata `CudaBackend::analyze_raw` vista sopra.
-Mostra **una fascia e uno stream**. La CPU prepara i buffer e avvia i kernel.
-La GPU conta, poi restituisce alla CPU 256 contatori per l'istogramma e 12 per RS.
-
-```mermaid
-sequenceDiagram
-    participant H as CPU · execute
-    participant W as Workspace
-    participant B as Chunk
-    participant G as GPU
-    H->>H: partition e prepare_band
-    H->>W: prepare per lo stream
-    opt Spazio assente o insufficiente
-        W->>G: Slot::allocate chiama cudaMalloc
-    end
-    H->>B: upload
-    B->>G: Copia la fascia sulla GPU
-    H->>B: compute
-    B->>G: Azzera i contatori e lancia histogram
-    opt Aggregazione partial
-        B->>G: merge dei 256 contatori di ogni blocco
-    end
-    opt Almeno un gruppo completo
-        B->>G: Lancia rs
-    end
-    H->>B: download e finish
-    G-->>B: Conteggi della fascia
-    B-->>H: Aggiorna i totali
-    opt Riuso disattivato
-        H->>W: release
-        W->>G: cudaFree
-    end
-```
-
-Nell'esempio con `block`, [`Slot::allocate`](src/compute/cuda/workspace.cuh#L92)
-riserva **246.104 byte** di memoria globale per lo stream, dati da 243.960
-byte di immagine e 268 contatori da 8 byte. I **2.048 byte per blocco** di
-memoria condivisa servono all'istogramma locale e vengono richiesti al lancio.
-Il notebook avvia l'eseguibile C++ che chiama `cudaMalloc`. Nel JSON trovi
-`effective.reserved_device_bytes` per la memoria riservata e
-`effective.kernels[].dynamic_shared_bytes` per la memoria condivisa per blocco.
-
-<details>
-<summary>Quali funzioni attivano le opzioni del notebook?</summary>
-
-| Parametro | Effetto nel codice |
-| --- | --- |
-| `GEOMETRIA` | `1d` tratta gli elementi come una lista, `2d` conserva righe e colonne. Entrambi i backend CUDA usano [`resolve()`](src/execution/launch.cpp). |
-| `GRIGLIA` | `auto` ricava i blocchi dalla copertura. `manual` usa il numero indicato. `hybrid` permette ad esempio `--grid-dim 2,auto` in 2D o `--grid-limit 64` in 1D. `--rs-block-dim 8,8` modifica solo RS. |
-| `ELEMENTI_PER_THREAD` | Con `stride`, il valore 2 raddoppia la larghezza della regione per visita. Con `tiled` si specificano invece larghezza e altezza della regione. [`make_mapping()`](src/execution/launch.cpp#L101) traduce la scelta in coordinate. |
-| `AGGREGAZIONE` | [`global_histogram`](src/compute/cuda/kernels/optimized.cuh) raggruppa valori uguali consecutivi per thread. `warp_histogram` combina i contributi dello stesso valore tra thread di un sottogruppo. `block` usa `shared_histogram` e aggiorna i contatori globali per blocco. `partial` usa lo stesso kernel, salva una riga di 256 totali per blocco e aggiunge `merge`. |
-| `RIDUZIONE` | [`reduce()`](src/compute/cuda/kernels/optimized.cuh) combina i risultati di RS o della verifica. `thread` pubblica i totali di ciascun thread, `shared` li combina nella memoria condivisa del blocco, `shuffle` li scambia tra i thread di un sottogruppo tramite registri. |
-| `EXTRA` | Con `--host-memory pinned --transfer-strategy async --streams 2` e senza limite di righe, [`partition()`](src/execution/optimization.cpp#L148) divide le 428 righe in due fasce da 214. [`process_wave()`](src/compute/cuda/optimized_pipeline.cuh#L235) coordina i trasferimenti e i kernel. `--overlap on` consente la sovrapposizione quando supportata. Per misurarla serve un profilo temporale. |
-
-Le opzioni di aggregazione, riduzione, attraversamento e gestione degli stream
-sono specifiche del backend ottimizzato. La [guida alle opzioni](docs/execution_configuration.md#m05-optimized-execution)
-descrive vincoli e combinazioni valide.
-
-</details>
-
-<details>
-<summary>Che percorso seguono info, copy, generate e verify?</summary>
-
-| Comando | Componenti coinvolti | Risultato |
-| --- | --- | --- |
-| `info` e `copy` | [`PgmCodec`](src/io/pgm_codec.cpp) legge e valida il file. `copy` scrive anche il nuovo PGM. Entrambi saltano i backend di calcolo. | Dimensioni e formato, più il file per `copy`. |
-| `generate` | [`FixtureService::generate`](src/application/fixture_service.cpp) chiama `generate_fixture`. La CPU determina le posizioni e i bit di prova dal seme. Con CUDA il kernel `fixture` applica le modifiche e il servizio confronta l'immagine con il risultato CPU. | [`FixtureFiles`](src/io/fixture_files.cpp) salva immagine di prova e manifest. |
-| `verify` | `FixtureService::verify` controlla originale e manifest, poi chiama `verify_fixture`. Con CUDA il kernel `fidelity` calcola i conteggi, confrontati con quelli CPU. | [`interpret_fidelity`](src/statistics/fidelity.cpp) ricava BER, MSE e PSNR. |
-
-`analyze` riceve soltanto l'immagine da esaminare. `verify` richiede anche
-l'originale e il manifest perché misura gli errori rispetto a una prova nota.
-Vedi [come generare e verificare una prova](#generate-and-verify-a-controlled-trial).
-
-</details>
-
-## Build and test
-
-Use CMake 3.24 or newer with CTest, a C++17 compiler and a compatible build tool
-such as Make, Ninja or Visual Studio. Run from the repository root. The tests
-use two bundled PGM fixtures and require no external datasets or test framework.
-
-### CPU only (default)
+Servono CMake e CTest 3.24 o successivi, un compilatore C++17 e uno
+strumento di build come Ninja. Dalla radice del repository esegui
 
 ```sh
 cmake -S . -B build/cpu -DCMAKE_BUILD_TYPE=Release -DSTEGANO_ENABLE_CUDA=OFF
 cmake --build build/cpu --config Release --parallel
 ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
-```
-
-This path works without a CUDA toolkit or GPU. Expect 16 passing tests.
-The host suite covers execution policies, mapping, reduction indices and
-error handling independently of the hardware tests.
-
-### Analyze a synthetic matrix
-
-Use the same inputs with either build. Run from the repository root and use
-fresh paths for the optional scientific report and execution record.
-
-```sh
-./build/cpu/steganocuda analyze --synthetic uniform --width 37 --height 11 --seed 42 --execution-output build/cpu-run.json
-```
-
-Choose `uniform`, `binary` or `skewed` with an unsigned 32-bit seed,
-`constant` with an optional `--intensity 0..255`, or `gradient` or
-`checkerboard` without a seed. External PGM input retains its original
-dimensions. For 37 × 11 expect 407 samples, 99 RS groups and 11 ignored pixels.
-
-### Generate and verify a controlled trial
-
-Use the bundled 3 × 2 cover for a deterministic check. Choose fresh paths for
-the sample, manifest and optional report. Their parent directories must exist.
-
-```sh
-./build/cpu/steganocuda generate --input tests/fixtures/tiny.pgm --output build/trial.pgm --manifest build/trial.json --rate 0.5 --seed 42 --backend cpu
-./build/cpu/steganocuda verify --cover tests/fixtures/tiny.pgm --input build/trial.pgm --manifest build/trial.json
-./build/cpu/steganocuda verify --cover tests/fixtures/tiny.pgm --input build/trial.pgm --manifest build/trial.json --output build/fidelity.json
-```
-
-In PowerShell with Ninja use `.\build\cpu\steganocuda.exe`. The example
-selects three pixels. All three test bits should match after reloading the
-PGM. Expect BER = 0, MSE = 0.5, PSNR ≈ 51.1411 dB, a changed fraction of
-0.5 and a maximum absolute difference of 1.
-
-- `generate` accepts a decimal rate from 0 to 1 bit per pixel with at most
-  nine decimal places and an unsigned 32-bit decimal seed. It generates
-  only synthetic test bits. The count is the floor of rate × pixel count.
-  A positive rate that selects no pixels is rejected. Rate 0 produces a
-  clean control. Use `--format json` to print the saved manifest.
-- `verify` reads the saved files and checks reference identity, recovery and
-  distortion. The default report is text on stdout or JSON with `--output`.
-  Override with `--format text` or `--format json`. A clean control has
-  `ber: null` with `ber_status: not_applicable`. Identical rasters have
-  `psnr_db: null` with `psnr_status: infinite`.
-- `analyze` still takes the image alone. Ground truth stays in the two
-  experiment commands. Fidelity and recovery establish correctness only.
-
-See the [M03 experiment specification](docs/algorithm_traceability.md#m03-controlled-experiments)
-for the exact sequence, manifest format, measurement denominators and limits.
-
-| Exit code | Meaning |
-| --- | --- |
-| 0 | Command completed. A verified fixture matched exactly. |
-| 1 | Image, I/O, capacity or reference error. Invalid references yield a diagnostic without scores. |
-| 2 | Invalid CLI options, unsupported backend or rejected launch configuration. |
-| 3 | Verification completed with `recovery_mismatch` or `fixture_mismatch`. The report contains measured errors. |
-
-### Analyze one image
-
-```sh
 ./build/cpu/steganocuda analyze --input tests/fixtures/analysis.pgm
-./build/cpu/steganocuda analyze --input tests/fixtures/analysis.pgm --backend cpu --format json
-./build/cpu/steganocuda analyze --input tests/fixtures/tiny.pgm --output build/tiny.json
 ```
 
-In PowerShell with Ninja use `.\build\cpu\steganocuda.exe`. Both `cpu`
-(default) and `cpu-serial` select the sequential implementation. Unsupported
-backends are rejected. Text is the default on stdout. With `--output` the
-default is JSON. Override either with `--format text` or `--format json`.
-Reports use exclusive file creation. Choose a fresh file for every export.
+In PowerShell usa `.\build\cpu\steganocuda.exe` con Ninja oppure
+`.\build\cpu\Release\steganocuda.exe` con Visual Studio. La suite CPU comprende
+17 test, inclusi quelli sulla distribuzione del lavoro CUDA eseguibili senza GPU.
 
-| Check on `analysis.pgm` | Expected result |
+### Come leggere il primo risultato
+
+`analysis.pgm` è un'immagine di prova di 5 × 6 pixel. La CPU esegue gli stessi
+calcoli statistici finali anche quando si sceglie un backend CUDA.
+
+| Risultato atteso | Come leggerlo |
 | --- | --- |
-| Histogram | 30 pixels, counts 12, 3, 3, 12 at intensities 0, 1, 254, 255 |
-| Pair diagnostic | Q = 10.8 over two nonempty pairs |
-| Chi-square | χ² = 5.4, one degree of freedom, upper tail ≈ 0.02013675155 |
-| RS | Six complete groups, six excluded pixels, ≈ 0.38196601125 bits/pixel |
+| `0=12 1=3 254=3 255=12` | L'istogramma conta i 30 pixel. Il testo mostra solo le intensità presenti. |
+| `Q=10.8` | Il programma confronta le frequenze delle coppie di valori adiacenti, qui (0, 1) e (254, 255). |
+| `Chi-square=5.4`, `df=1`, `p≈0.02014` | Probabilità di coda superiore secondo il modello del [test chi-quadro](docs/algorithm_traceability.md#chi-square-statistic-and-upper-tail). |
+| `RS estimate≈0.38197` bit/pixel | L'[analisi Regular/Singular](docs/rs_method.md) usa un gruppo di quattro pixel per riga. I sei pixel residui contribuiscono solo all'istogramma. |
 
-This tiny synthetic example checks the arithmetic. Its rate and p-value
-cannot establish that any information is hidden. Q uses all nonempty pairs.
-The [chi-square model](docs/algorithm_traceability.md#chi-square-statistic-and-upper-tail)
-uses one representative per category and pools sparse counts. The
-[RS estimator](docs/rs_method.md) assumes spatially scattered replacement.
-Small images, noise and the original image structure can bias the estimate.
+Ripeti il comando con `tests/fixtures/tiny.pgm`. Le righe di tre pixel
+non contengono gruppi RS completi. Il programma segnala `insufficient_groups`.
+Anche il chi-quadro ha dati insufficienti. Nel JSON i valori mancanti sono
+`null`. Una misura inconcludente è un esito valido dell'analisi.
 
-The `steganocuda.analysis.v1` JSON report contains the source path, backend,
-dimensions, all 256 bins, pair support, chi-square results, four RS count
-triples and validity statuses. The text view omits empty bins. Successful
-analysis returns 0 even when a metric is inconclusive. For example,
-`tiny.pgm` gives Q = 6, `insufficient_categories` for chi-square and
-`insufficient_groups` for RS. Unavailable values are JSON `null`.
+## 2. Architettura UML
 
-### Inspect or copy an image
+### Quali classi collaborano?
 
-```sh
-./build/cpu/steganocuda --help
-./build/cpu/steganocuda info --input tests/fixtures/tiny.pgm
-./build/cpu/steganocuda copy --input tests/fixtures/tiny.pgm --output build/copy.pgm
+Parti da [`run()`](src/cli/main.cpp). Per `analyze`, `generate` e `verify` la CLI
+legge le [opzioni](src/cli/options.cpp), crea il backend con
+[`make_backend()`](src/compute/backend_factory.cpp) e carica i pixel.
+Poi chiama uno dei due servizi applicativi. Entrambi usano la stessa
+interfaccia di calcolo.
+
+```mermaid
+classDiagram
+    direction TB
+    class AnalysisService {
+        +analyze() AnalysisResult
+    }
+    class FixtureService {
+        +generate() GeneratedFixture
+        +verify() FidelityResult
+    }
+    class BenchmarkRunner {
+        +run()
+    }
+    class IComputeBackend {
+        <<interface>>
+        +analyze_raw() RawAnalysis
+        +generate_fixture() Image
+        +verify_fixture() RawFidelity
+    }
+    class StatisticsInterpreter {
+        +interpret() AnalysisResult
+        +interpret_fidelity() FidelityResult
+    }
+    AnalysisService ..> BenchmarkRunner
+    FixtureService ..> BenchmarkRunner
+    AnalysisService ..> StatisticsInterpreter
+    FixtureService ..> StatisticsInterpreter
+    BenchmarkRunner ..> IComputeBackend
+    IComputeBackend <|.. CpuSerialBackend
+    IComputeBackend <|.. CudaBackend
 ```
 
-In PowerShell use `.\build\cpu\steganocuda.exe` with Ninja or
-`.\build\cpu\Release\steganocuda.exe` with a Visual Studio Release build.
-Both commands validate the entire image and print its format, width, height,
-maxval and pixel count. The fixture is 3 × 2 with six samples. `copy` writes
-the same pixels under a standard LF-delimited header. Header comments and
-spacing are discarded. Choose a new output path on every run. The parent
-directory must exist and existing files, including the input, are protected.
+Le frecce tratteggiate indicano dipendenze. Il triangolo punta all'interfaccia
+implementata dai due backend. **Tre opzioni di esecuzione corrispondono a due
+classi concrete** perché entrambe le varianti CUDA usano `CudaBackend`.
 
-The codec accepts one [raw PGM (P5)](https://netpbm.sourceforge.net/doc/pgm.html)
-with positive decimal dimensions and maxval 255. It checks for overflow and
-requires exactly `width × height` raster bytes before allocating the image.
-[Header comments](https://netpbm.sourceforge.net/doc/pbm.html) are allowed
-before the final whitespace delimiter. From then on, whitespace, NUL and
-`#` are data. A CR followed by LF counts as a single delimiter only if
-consuming both leaves exactly the required raster length. Truncated rasters,
-trailing bytes and concatenated images are rejected.
+| `--backend` | Dove avviene il calcolo | Strategia |
+| --- | --- | --- |
+| `cpu` o `cpu-serial` | [CpuSerialBackend](src/compute/cpu/cpu_serial_backend.cpp) | Scorre i pixel e i gruppi RS in sequenza. È il riferimento e la scelta predefinita. |
+| `cuda-naive` | [Kernel di base](src/compute/cuda/kernels/naive.cuh) | Lavora sull'immagine intera e aggiorna direttamente i contatori globali con operazioni atomiche. |
+| `cuda-optimized` | [Kernel ottimizzati](src/compute/cuda/kernels/optimized.cuh) | Può aggregare conteggi locali, ridurre i risultati, elaborare fasce e riutilizzare i buffer. |
 
-### Optional CUDA build
+### Cosa succede durante `analyze`?
 
-First check the compiler with `nvcc --version` and driver visibility with
-`nvidia-smi -L`. Use a CUDA C++17 toolkit with a compatible host compiler.
-Configuration fails if CUDA is requested and its compiler is unavailable.
+Il diagramma parte dalla chiamata della CLI a
+[`AnalysisService::analyze()`](src/application/analysis_service.cpp) e segue
+**una singola esecuzione senza misure ripetute**. Il servizio passa al
+[`BenchmarkRunner`](src/application/benchmark_runner.hpp) due funzioni,
+una per calcolare i conteggi e una per interpretarli.
+
+```mermaid
+sequenceDiagram
+    participant A as AnalysisService
+    participant R as BenchmarkRunner
+    participant B as Backend
+    participant CPU as CPU seriale
+    participant S as Interprete
+    A->>R: run()
+    R->>B: analyze_raw()
+    B-->>R: Istogramma e RS
+    opt Solo se il backend è CUDA
+        R->>CPU: analyze_raw() sulla stessa immagine
+        CPU-->>R: Conteggi di riferimento
+        R->>R: require_agreement
+    end
+    R->>S: interpret(conteggi)
+    S-->>R: AnalysisResult
+    R-->>A: AnalysisResult
+```
+
+Il [confronto](src/statistics/result_comparator.cpp) richiede conteggi interi
+identici. Se fallisce, il comando si interrompe prima di scrivere i risultati.
+[`StatisticsInterpreter`](src/statistics/statistics_interpreter.cpp) calcola Q,
+chi-quadro e stima RS. La CLI affida a `ReportWriter` il
+[risultato scientifico](src/io/report_writer.cpp) e, se richiesto, il
+[report di esecuzione](src/io/execution_report.cpp).
+
+## 3. Dove si divide il lavoro?
+
+**Apri prima [launch.cpp](src/execution/launch.cpp) e poi
+[traversal.hpp](include/stegano/execution/traversal.hpp).** Il primo decide
+quanti blocchi e thread lanciare. Il secondo determina quali indici visita
+ciascun thread nel backend ottimizzato.
+
+```mermaid
+classDiagram
+    direction LR
+    class ExecutionConfig {
+        +backend
+        +defaults
+        +overrides
+        +tuning
+        +memory
+    }
+    class Launch {
+        +kernel
+        +block
+        +grid
+        +work_items
+    }
+    class Mapping {
+        +columns
+        +rows
+        +tile_width
+        +tile_height
+        +visit()
+    }
+    class WorkCursor {
+        +valid()
+        +index()
+        +advance()
+    }
+    ExecutionConfig ..> Launch : resolve
+    Launch *-- Mapping : mapping
+    Mapping ..> WorkCursor : visita tile ed elementi
+```
+
+1. **Fascia.** [`partition()`](src/execution/optimization.cpp) divide l'immagine in gruppi di righe intere. Con uno stream e senza `--chunk-rows` si elabora una sola fascia.
+2. **Blocco.** `resolve_block()` sceglie i thread per blocco, tenendo conto dei limiti del dispositivo e del kernel.
+3. **Griglia.** `make_mapping()` calcola la regione coperta in una visita, detta *tile*. `resolve_grid()` stabilisce quanti blocchi visitano le tile.
+4. **Thread.** In `Mapping::visit()` il ciclo `tile` assegna le regioni al blocco. Il ciclo `item` assegna gli elementi ai thread del blocco. Nel backend di base [`cursor()`](src/compute/cuda/kernels/naive.cuh) percorre direttamente gli elementi.
+
+### Segui un pixel di un'immagine 570 × 428
+
+In 2D **X indica le colonne e Y le righe**. Con `--block-dim 16,16` ogni
+blocco contiene 256 thread. Con un elemento per visita e la griglia automatica
+il programma calcola due griglie diverse.
+
+| Kernel | Cosa rappresenta un elemento | Dominio | Griglia | Blocchi |
+| --- | --- | ---: | ---: | ---: |
+| Istogramma | Un pixel | 570 × 428 | 36 × 27 | 972 |
+| RS | Quattro pixel adiacenti sulla stessa riga | 142 × 428 | 9 × 27 | 243 |
+
+Il thread `(3,4)` del blocco `(2,1)` parte da
+`(2 × 16 + 3, 1 × 16 + 4) = (35,20)`. Nell'istogramma legge il pixel
+`20 × 570 + 35 = 11.435`. In RS legge le colonne da 140 a 143 della riga 20.
+
+Con `--grid-mode manual --grid-dim 32,8` la griglia contiene 256 blocchi.
+Lo stesso thread dell'istogramma raggiunge anche `(547,20)`, perché il passo
+orizzontale è `32 × 16 = 512` pixel. I blocchi possono visitare più tile
+per coprire tutta l'immagine.
+
+Anche senza GPU puoi mettere un breakpoint in [`image_example()`](tests/unit/optimization.cpp)
+ed eseguire `test_optimization` in Debug. La [guida agli indici](docs/execution_configuration.md#dai-pixel-ai-thread)
+segue tutte le visite e mostra come verificarne la copertura.
+
+## 4. Configurare CUDA
+
+Per compilare servono un toolkit CUDA con `nvcc` e un compilatore host
+compatibile. Su una macchina con GPU visibile puoi scegliere l'architettura
+locale con `-DCMAKE_CUDA_ARCHITECTURES=native`.
 
 ```sh
 cmake -S . -B build/cuda -DCMAKE_BUILD_TYPE=Release -DSTEGANO_ENABLE_CUDA=ON
@@ -475,123 +231,232 @@ cmake --build build/cuda --config Release --parallel
 ctest --test-dir build/cuda -C Release --verbose --no-tests=error
 ```
 
-CMake uses its toolchain default unless you supply
-`-DCMAKE_CUDA_ARCHITECTURES=native` on a machine with a supported GPU, or an
-explicit target list supported by your compiler. Use separate build directories
-for different toolchains. The CUDA build adds `build.cuda` for runtime device
-discovery, `cuda.agreement` for the naive kernels and `cuda.optimized`
-for comparisons with both baselines. Missing devices or an insufficient
-driver skip the hardware tests. All three must run and pass for M05.
+La build CUDA aggiunge `build.cuda`, `cuda.agreement` e `cuda.optimized`.
+Per validare il percorso GPU devono passare tutti e tre. Se uno viene
+saltato, controlla il driver e i dispositivi visibili con `nvidia-smi -L`.
 
-### Configure one CUDA device
+### Prova la griglia dell'esempio
 
-Use the CUDA-enabled binary. The default backend remains serial CPU.
-For example, vary the launch without recompiling.
+In Bash esegui il comando seguente. In PowerShell usa il percorso dell'eseguibile
+Windows e scrivi il comando su una sola riga, togliendo i `\` di continuazione.
+
+```bash
+./build/cuda/steganocuda analyze --synthetic gradient --width 570 --height 428 \
+  --backend cuda-optimized --device 0 --geometry 2d --block-dim 16,16 \
+  --grid-mode auto --aggregation-strategy block --reduction-strategy shuffle \
+  --output build/analisi.json --execution-output build/esecuzione.json
+```
+
+Per la griglia manuale sostituisci `--grid-mode auto` con
+`--grid-mode manual --grid-dim 32,8`. Scegli due nuovi nomi di file.
+Confronta `effective.kernels` nei report di esecuzione. Cambiano le griglie
+e la distribuzione del lavoro. I conteggi scientifici devono coincidere.
+
+| Parametro | Effetto |
+| --- | --- |
+| `--geometry 1d` o `2d` | Percorre una lista lineare oppure conserva righe e colonne. |
+| `--block-dim 16,16` | Imposta X e Y dei thread nel blocco. `--rs-block-dim 8,8` cambia solo RS. |
+| `--grid-dim 2,auto` | In modalità ibrida 2D fissa due blocchi in X e calcola Y. In 1D usa `--grid-limit` per limitare i blocchi. |
+| `--elements-per-thread 2` | Con `stride` raddoppia la larghezza coperta per visita. Con `tiled` scegli `--tile-width` e `--tile-height`. |
+| `--aggregation-strategy` | Per l'istogramma, `global` e `warp` aggiornano i contatori globali. `block` e `partial` accumulano in memoria condivisa. `partial` aggiunge un kernel di fusione. |
+| `--reduction-strategy` | Per RS e verifica, `thread` pubblica i totali dei thread, `shared` li combina in memoria condivisa e `shuffle` li scambia nei sottogruppi del warp. |
+
+Le ultime tre opzioni richiedono `cuda-optimized`. Vedi la
+[guida completa](docs/execution_configuration.md#m05-optimized-execution)
+per vincoli, memoria, stream e precedenza delle opzioni.
+
+### Quando avviene `cudaMalloc`?
+
+Nel percorso ottimizzato la CPU prepara i buffer prima di lanciare i kernel.
+Il notebook avvia l'eseguibile. La chiamata a `cudaMalloc` è nel codice C++
+di [`Slot::allocate()`](src/compute/cuda/workspace.cuh).
+
+```mermaid
+sequenceDiagram
+    participant H as CPU
+    participant W as Workspace
+    participant C as Chunk
+    participant G as GPU
+    H->>H: partition e prepare_band
+    H->>W: prepare
+    opt Spazio assente o insufficiente
+        W->>G: cudaMalloc
+    end
+    loop Per ogni fascia su uno stream
+        H->>C: upload
+        C->>G: Copia i pixel
+        H->>C: compute
+        C->>G: Azzera i contatori e lancia histogram
+        opt Aggregazione partial
+            C->>G: merge dei conteggi per blocco
+        end
+        opt Almeno un gruppo RS completo
+            C->>G: rs
+        end
+        H->>C: download e finish
+        G-->>C: Contatori della fascia
+        C-->>H: Accumula nei totali
+    end
+    opt Riuso disattivato
+        H->>W: release
+        W->>G: cudaFree
+    end
+```
+
+Per una sola fascia nell'esempio, i 243.960 pixel e i 268 contatori da
+8 byte richiedono **246.104 byte** di memoria globale. I 2.048 byte di
+memoria condivisa dell'istogramma sono invece riservati per blocco al lancio.
+Con `--buffer-reuse on` lo stesso backend può riutilizzare i buffer fra
+ripetizioni. In `esecuzione.json` controlla `effective.reused_slots` per
+sapere quanti buffer sono stati riusati nell'ultima chiamata.
+
+Con più stream [`process_wave()`](src/compute/cuda/optimized_pipeline.cuh)
+gestisce più fasce alla volta. Prova `--host-memory pinned --transfer-strategy async --streams 2`.
+La sovrapposizione effettiva di copie e calcolo va verificata con un profiler.
+
+## 5. Altri comandi
+
+`--help` mostra le opzioni della build. I comandi che scrivono file
+richiedono una cartella esistente e **non sovrascrivono file esistenti**.
+
+### Ispezionare e copiare un PGM
 
 ```sh
-cli=./build/cuda/steganocuda
-"$cli" analyze --input tests/fixtures/analysis.pgm --backend cuda-naive --device 0 --threads-per-block 33 --num-blocks 3
-"$cli" analyze --synthetic uniform --width 37 --height 11 --seed 42 --backend cuda-naive --geometry 2d --block-dim 8,4 --grid-mode auto --output build/gpu.json --execution-output build/gpu-run.json
-"$cli" analyze --synthetic checkerboard --width 37 --height 11 --backend cuda-naive --geometry 2d --block-dim 8,4 --grid-dim 2,auto --rs-grid-dim 1,1
-"$cli" generate --backend cuda-naive --input tests/fixtures/tiny.pgm --output build/gpu-trial.pgm --manifest build/gpu-trial.json --rate 0.5 --seed 42 --warps-per-block 4
-"$cli" verify --backend cuda-naive --cover tests/fixtures/tiny.pgm --input build/gpu-trial.pgm --manifest build/gpu-trial.json --grid-mode hybrid --grid-limit 2
+./build/cpu/steganocuda info --input tests/fixtures/tiny.pgm
+./build/cpu/steganocuda copy --input tests/fixtures/tiny.pgm --output build/copia.pgm
 ```
 
-For the automatic 8 × 4 example, the histogram grid is 5 × 3 and the RS
-grid is 2 × 3. The [launch contract](docs/execution_configuration.md#m04-launch-contract)
-explains overrides, the three grid modes and coverage for short grids.
-The optional `--execution-output` JSON records requested options, actual
-geometry, hardware limits and theoretical occupancy. Achieved occupancy
-remains unmeasured. M04 includes a CPU comparison in every CUDA command.
-These runs provide correctness evidence only.
+[`PgmCodec`](src/io/pgm_codec.cpp) accetta una sola immagine binaria
+[PGM P5](https://netpbm.sourceforge.net/doc/pgm.html) con dimensioni
+positive, `maxval 255` ed esattamente un byte per pixel. `copy` conserva
+i pixel e riscrive l'intestazione in forma canonica. Entrambi i comandi
+saltano il backend di calcolo.
 
-### Compare optimized CUDA strategies
+<details>
+<summary>Dettagli del formato e dei controlli</summary>
 
-These commands use the same host-generated pixels with three execution
-policies. Run from the repository root with a CUDA-enabled build.
+Il lettore verifica dimensioni e lunghezza prima dell'allocazione. Accetta
+commenti nell'intestazione prima del separatore finale. Dopo il separatore,
+spazi, NUL e `#` sono dati. CR seguito da LF vale come singolo separatore
+solo se restano esattamente i byte previsti. Il lettore rifiuta dati
+troncati, byte in eccesso e immagini concatenate.
 
-```bash
-cli=./build/cuda/steganocuda
-matrix=(--synthetic uniform --width 37 --height 11 --seed 42)
-"$cli" analyze "${matrix[@]}" --backend cpu
-"$cli" analyze "${matrix[@]}" --backend cuda-naive
-"$cli" analyze "${matrix[@]}" --backend cuda-optimized --geometry 2d \
-    --block-dim 8,4 --elements-per-thread 2 --aggregation-strategy partial \
-    --partial-histograms 2 --padding 1 --reduction-strategy shuffle \
-    --execution-output build/optimized-run.json
+</details>
+
+### Analizzare un'immagine o una matrice sintetica
+
+```sh
+./build/cpu/steganocuda analyze --input tests/fixtures/analysis.pgm --format json
+./build/cpu/steganocuda analyze --synthetic uniform --width 37 --height 11 --seed 42
 ```
 
-The last command requests two shared histograms per block and a separate
-merge. Expect 407 samples, 99 complete RS groups and 11 excluded pixels.
-The same backend supports `generate` and `verify`. See the
-[M05 options](docs/execution_configuration.md#m05-optimized-execution)
-for algorithm choices, per-kernel overrides, streaming and memory limits.
-The execution JSON includes single-call diagnostics. Profiling and
-controlled benchmarking have separate evidence requirements.
+Per un tuo file sostituisci il percorso dopo `--input`. La CLI mantiene
+le dimensioni originali. Se converti da JPEG o da un'immagine a colori,
+la conversione può cambiare i bit che stai analizzando.
 
-### Bash and Google Colab
+Le matrici `uniform`, `binary` e `skewed` richiedono `--seed`.
+`constant` accetta `--intensity 0..255`. `gradient` e `checkerboard`
+dipendono solo dalle dimensioni.
 
-On Linux the same build and test commands are available through the scripts.
+### Generare e verificare una prova controllata
 
-```bash
-bash scripts/check_environment.sh
-bash scripts/build.sh --cpu --release
-bash scripts/run_tests.sh --cpu
-# On a compatible GPU host
-bash scripts/build.sh --cuda --release --cuda-architectures native
-bash scripts/run_tests.sh --cuda
+```sh
+./build/cpu/steganocuda generate --input tests/fixtures/tiny.pgm --output build/prova.pgm --manifest build/prova.json --rate 0.5 --seed 42
+./build/cpu/steganocuda verify --cover tests/fixtures/tiny.pgm --input build/prova.pgm --manifest build/prova.json
 ```
 
-Use `--debug` on both scripts for a Debug build. `--build-dir DIR` overrides
-the per-mode paths. The test script selects the requested CTest label.
-`--all` runs the default CPU suite and the CUDA suite if configured.
+[`FixtureService`](src/application/fixture_service.cpp) genera bit sintetici
+riproducibili. Il manifest identifica l'originale e la prova. `verify` usa
+entrambi per misurare gli errori sui bit (BER) e la distorsione dei pixel
+(MSE e PSNR). Con questi parametri sono selezionati 3 pixel su 6 e si
+ottengono **BER = 0, MSE = 0,5 e PSNR ≈ 51,14 dB**.
 
-Edit locally in VS Code with Codex. After an authorized commit and push to
-GitHub, open [SteganoCUDA_Colab.ipynb](notebooks/SteganoCUDA_Colab.ipynb) in
-the browser or the VS Code Colab extension. Select the branch, full commit
-SHA and mode in section 01, then run the cells in order. Download the
-diagnostic archive before the runtime expires. An authorized source snapshot
-also works. See the [Colab workflow](docs/colab_workflow.md) for private
-access, reruns, tests and recovery. Python is limited to orchestration and
-future result analysis.
+`--rate` accetta da 0 a 1 bit/pixel con al massimo nove decimali. Il numero
+di bit viene arrotondato per difetto. Un tasso positivo deve selezionare
+almeno un pixel. Con tasso zero si ottiene un controllo pulito, con BER
+non applicabile e PSNR infinito. Vedi il [protocollo M03](docs/algorithm_traceability.md#m03-controlled-experiments).
 
-## Architecture and repository map
+| Codice di uscita | Significato |
+| ---: | --- |
+| 0 | Comando completato, anche con una statistica inconcludente. |
+| 1 | Errore di esecuzione, file, capacità o riferimento. |
+| 2 | Comando, opzioni, backend o configurazione di lancio non validi. |
+| 3 | Verifica completata con `recovery_mismatch` o `fixture_mismatch`. |
 
-The [design proposal](Documents/SteganoCUDA_Implementation_Context.md) separates
-application services, numerical computation, execution policy and host-side
-interpretation. See [execution configuration](docs/execution_configuration.md)
-and [milestone checks](docs/milestones.md). The CLI calls `AnalysisService` for a single image and
-`FixtureService` for controlled trials. Both use `IComputeBackend`.
-`StatisticsInterpreter` interprets analysis and verification counts.
-`FixtureFiles` handles manifest I/O and paired
-output. `ReportWriter` exports results. CPU and domain headers remain
-independent of CUDA.
+## 6. Speedup ed efficienza
 
-| Path | Responsibility |
+Nell'[esempio CUDA](#prova-la-griglia-dellesempio) i due file rispondono a domande diverse.
+
+| File | Cosa cercare |
 | --- | --- |
-| [Documents/](Documents/) | Original proposal, project specification, use cases and architecture |
-| [docs/](docs/) | Engineering decisions, source review, numerical traceability and workflows |
-| `include/stegano/` | Public domain, application, compute, statistics, execution and I/O headers |
-| `src/cli/`, `src/application/` | Command handling and use-case orchestration |
-| `src/domain/`, `src/statistics/`, `src/io/` | Value types, interpretation and comparison, codecs and export |
-| [src/compute/cpu/](src/compute/cpu/), [src/compute/cuda/](src/compute/cuda/) | Sequential reference, device discovery, memory, streams and kernel launches |
-| [src/execution/](src/execution/), [traversal.hpp](include/stegano/execution/traversal.hpp) | Plan the block and grid on the host, then assign work to individual threads |
-| [scripts/](scripts/), [notebooks/](notebooks/) | Build, test and remote orchestration |
-| [tests/](tests/) | Unit tests, integration checks and small deterministic fixtures |
-| [benchmarks/](benchmarks/README.md) | Versioned experiment configurations and procedures |
-| [References/](References/) | Original scientific papers, NVIDIA material, lecturer slides and example notebooks |
-| [data/](data/README.md), [results/](results/README.md), `build/` | Local inputs, generated outputs and out-of-source builds |
+| `analisi.json` | Istogramma, Q, chi-quadro, gruppi RS e stato delle stime. |
+| `esecuzione.json` | Opzioni richieste, configurazione effettiva, confronto CPU, tempi e lavoro per thread. |
 
-## Research and validation
+`analyze` e `verify` scrivono testo sul terminale e JSON con `--output`.
+Puoi scegliere esplicitamente `--format text` o `--format json`.
+Per `generate` il file indicato da `--output` è l'immagine di prova.
 
-The [scientific bibliography](References/Papers/README.md) preserves the
-original reading list. The [source inventory](docs/source_inventory.md)
-records the actual local files, versions, access limits and external sources.
-See [algorithm traceability](docs/algorithm_traceability.md) and the
-[RS method notes](docs/rs_method.md) before numerical work.
+### Come vengono misurati i tempi?
 
-The [experiment plan](docs/experiments.md) requires matching workloads on
-the same host and revision, exact integer checks and documented tolerances.
-Report warmed Release timings separately for kernels, transfers, host compute
-and the full pipeline. Physical scaling requires distinct accessible GPUs.
-No benchmark results are available yet.
+Con `--execution-output` la CLI esegue **1 riscaldamento e 10 misure**.
+Puoi scegliere ad esempio `--warmup 2 --repetitions 20`. Per una chiamata
+diagnostica senza speedup usa `--repetitions 1` senza `--warmup`.
+
+A ogni ripetizione CUDA il runner esegue anche la CPU seriale, alternando
+l'ordine. Cronometra dall'immagine in RAM al risultato in RAM, inclusi
+allocazioni ricorrenti, trasferimenti, sincronizzazione e interpretazione.
+Confronta i risultati fuori dal cronometro, anche durante il riscaldamento.
+Lettura e scrittura dei file sono escluse.
+
+**Speedup = mediana CPU / mediana CUDA**. Usa le due serie nello stesso
+report. `performance.cpu_ms` e `performance.cuda_ms` contengono i campioni,
+la mediana e lo scarto interquartile. `effective.timing_ms` riguarda
+solo l'ultima chiamata.
+
+Nella [prova Performance su Tesla T4](docs/algorithm_traceability.md#performance-colab-validation)
+la matrice era di soli 37 × 11 pixel. Per ciascun backend CUDA il programma
+ha raccolto una nuova serie di misure sulla stessa CPU.
+
+| Backend | Mediana CPU | Mediana CUDA | Speedup |
+| --- | ---: | ---: | ---: |
+| `cuda-naive` | 9,6975 µs | 344,632 µs | 0,02814× |
+| `cuda-optimized` | 6,0105 µs | 225,459 µs | 0,02666× |
+
+Su questo input entrambi i percorsi CUDA hanno impiegato più tempo della CPU.
+Il tempo CUDA ottimizzato è sceso del 34,58% rispetto al naive. Lo speedup
+è diminuito perché la sua mediana CPU è scesa in proporzione ancora di più.
+
+### Come si distribuisce il lavoro?
+
+Nel kernel RS ottimizzato di quella prova, 3 blocchi di 8 × 4 thread
+si dividono 99 gruppi. 77 thread elaborano un gruppo, 11 ne elaborano due
+e 8 rimangono senza lavoro.
+
+| Campo in `effective.kernels` | Calcolo | Esempio RS |
+| --- | --- | ---: |
+| `thread_efficiency` | Thread con lavoro / thread lanciati | 88 / 96 = 91,67% |
+| `load_balance_efficiency` | Elementi totali / (thread lanciati × massimo elementi per thread) | 99 / (96 × 2) = 51,56% |
+
+Queste [metriche](src/execution/performance.cpp) descrivono gli indici assegnati.
+Per un kernel senza lavoro sono `null`. L'occupancy effettiva richiede
+una misura separata. L'efficienza parallela su `p` GPU si calcola a lavoro
+costante come `T(1 GPU) / (p × T(p GPU))`. Con una GPU il report lascia
+`parallel_efficiency` a `null` e indica `single_gpu`.
+
+## Roadmap e riferimenti
+
+La [validazione Performance](docs/algorithm_traceability.md#performance-colab-validation)
+ha superato 17 test CPU e 3 CUDA su una Tesla T4. Quei risultati identificano
+lo snapshot indicato nel report e precedono questo refactoring.
+
+| Prossima fase | Obiettivo |
+| --- | --- |
+| [M06](docs/milestones.md#m06-multi-gpu-execution) | Distribuire immagini intere tra GPU distinte. |
+| [M07](docs/milestones.md#m07-benchmarking) | Automatizzare benchmark, esportazioni e grafici. |
+| [M08A](docs/milestones.md#m08a-cpu-threading-and-scheduling) | Confrontare le politiche di assegnazione ai thread CPU. |
+| [M08B.1–M08B.7](docs/milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling) | Studiare lo scheduling statico e dinamico delle tile su una GPU, focus del [paper](docs/experiments.md#m08b-scheduling-study). |
+| [M09](docs/milestones.md#m09-final-integration) | Integrare i componenti e verificare la riproducibilità. |
+
+- **Codice** · [Interfacce](include/stegano/) · [Implementazioni](src/) · [Test](tests/) · [Script di build](scripts/)
+- **Esperimenti** · [Configurazioni](benchmarks/README.md) · [Dati locali](data/README.md) · [Risultati](results/README.md)
+- **Ricerca** · [Specifiche](Documents/) · [Bibliografia](References/Papers/README.md) · [Fonti verificate](docs/source_inventory.md) · [Tracciabilità degli algoritmi](docs/algorithm_traceability.md)

@@ -1,5 +1,7 @@
 #include "stegano/execution/config.hpp"
 
+#include <utility>
+
 namespace stegano::execution {
 
 const char* name(Aggregation strategy) {
@@ -50,14 +52,12 @@ void validate_memory(const MemoryConfig& m) {
     }
 }
 
-} // namespace
-
-void parse_optimization(Options& pending, ExecutionConfig& config, Operation operation) {
+MemoryConfig parse_memory(Options& pending) {
     const auto value = [&](const char* key, const char* fallback) {
-        const auto node = pending.extract(key);
-        return node.empty() ? std::string(fallback) : node.mapped();
+        auto node = pending.extract(key);
+        return node.empty() ? std::string(fallback) : std::move(node.mapped());
     };
-    auto& m = config.memory;
+    MemoryConfig m;
     m.pinned = choice(value("--host-memory", "pageable"), "--host-memory", "pinned", "pageable");
     m.asynchronous = choice(value("--transfer-strategy", "sync"), "--transfer-strategy", "async", "sync");
     m.reuse = choice(value("--buffer-reuse", "off"), "--buffer-reuse", "on", "off");
@@ -65,83 +65,101 @@ void parse_optimization(Options& pending, ExecutionConfig& config, Operation ope
     m.streams = positive(value("--streams", "1"), "--streams");
     if (pending.count("--chunk-rows")) m.chunk_rows = positive(value("--chunk-rows", ""), "--chunk-rows");
     validate_memory(m);
+    return m;
+}
 
-    // Every applicable stage sees the original global values. Leave unused
-    // options in pending for the central unknown/inactive-option diagnostic.
-    const Options source = pending;
-    const auto stage = [&](Kernel k) {
-        const std::string prefix = std::string("--") + name(k) + "-";
-        const auto get = [&](const std::string& key, const char* fallback = "") {
-            const auto local = prefix + key;
-            const auto common = "--" + key;
-            pending.erase(common);
-            pending.erase(local);
-            if (source.count(local)) return source.at(local);
-            if (source.count(common)) return source.at(common);
-            return std::string(fallback);
-        };
+// The same global flag can target both histogram and RS. Read from the
+// original request even after another kernel has consumed the shared key.
+// Only remove applicable options so inactive flags still produce an error.
+struct KernelOptions {
+    const Options& source;
+    Options& pending;
+    std::string prefix;
 
+    std::string get(const std::string& field, const char* fallback = "") const {
+        const auto local = prefix + field;
+        const auto common = "--" + field;
+        pending.erase(common);
+        pending.erase(local);
+        if (const auto it = source.find(local); it != source.end()) return it->second;
+        if (const auto it = source.find(common); it != source.end()) return it->second;
+        return fallback;
+    }
+};
+
+void parse_traversal(const KernelOptions& opts, Optimization& t, std::optional<bool>& spatial,
+                     std::optional<bool> default_spatial) {
+    const auto traversal = opts.get("traversal", "stride");
+    if (traversal == "stride") {
+        t.elements = positive(opts.get("elements-per-thread", "1"), "--elements-per-thread");
+        return;
+    }
+    if (traversal != "tiled") {
+        throw std::invalid_argument(opts.prefix + "traversal expects stride or tiled");
+    }
+    if (!spatial.value_or(default_spatial.value_or(true))) {
+        throw std::invalid_argument(opts.prefix + "traversal tiled requires 2d geometry");
+    }
+    spatial = true;
+    t.tile_width = positive(opts.get("tile-width"), "--tile-width");
+    t.tile_height = positive(opts.get("tile-height"), "--tile-height");
+}
+
+void parse_histogram(const KernelOptions& opts, Optimization& t) {
+    const auto memory = opts.get("memory-strategy");
+    const auto agg = opts.get("aggregation-strategy", memory == "global" ? "global" : "block");
+    if (agg == "global") t.aggregation = Aggregation::global;
+    else if (agg == "warp") t.aggregation = Aggregation::warp;
+    else if (agg == "block") t.aggregation = Aggregation::block;
+    else if (agg == "partial") t.aggregation = Aggregation::partial;
+    else throw std::invalid_argument("histogram aggregation expects global, warp, block or partial");
+
+    if (!memory.empty() && memory != (t.shared_histogram() ? "shared" : "global")) {
+        throw std::invalid_argument("histogram memory strategy must match aggregation (shared or global)");
+    }
+    if (!t.shared_histogram()) return;
+
+    t.replicas = positive(opts.get("partial-histograms", "1"), "--partial-histograms");
+    t.padding = static_cast<unsigned>(unsigned_value(opts.get("padding", "0"), "--padding", UINT32_MAX, true));
+    if (t.padding && t.replicas == 1) {
+        throw std::invalid_argument("padding requires multiple shared histogram replicas");
+    }
+}
+
+Reduction parse_reduction(const KernelOptions& opts) {
+    const auto reduction = opts.get("reduction-strategy", "shuffle");
+    if (reduction == "shared") return Reduction::shared;
+    if (reduction == "thread") return Reduction::thread;
+    if (reduction == "shuffle") return Reduction::shuffle;
+    throw std::invalid_argument(opts.prefix + "reduction-strategy expects thread, shared or shuffle");
+}
+
+void parse_resources(const KernelOptions& opts, Optimization& t) {
+    if (t.uses_subgroups()) {
+        t.subgroup = positive(opts.get("subgroup-size", "32"), "--subgroup-size");
+        if (!t.valid_subgroup()) {
+            throw std::invalid_argument("--subgroup-size expects 2, 4, 8, 16 or 32");
+        }
+    }
+    if (t.shared_histogram() || t.reduction == Reduction::shared) {
+        const auto bytes = opts.get("shared-memory-bytes");
+        if (!bytes.empty()) t.requested_bytes = unsigned_value(bytes, "--shared-memory-bytes", UINT64_MAX);
+    }
+}
+
+} // namespace
+
+void parse_optimization(const Options& source, Options& pending, ExecutionConfig& config,
+                        const std::vector<Kernel>& kernels) {
+    config.memory = parse_memory(pending);
+    for (auto k : kernels) {
+        const KernelOptions opts{source, pending, std::string("--") + name(k) + "-"};
         const auto index = static_cast<std::size_t>(k);
         auto& t = config.tuning.at(index);
-        auto& geometry = config.overrides.at(index).spatial;
-        const auto traversal = get("traversal", "stride");
-        if (traversal == "tiled") {
-            if (!geometry.value_or(config.defaults.spatial.value_or(true))) {
-                throw std::invalid_argument(prefix + "traversal tiled requires 2d geometry");
-            }
-            geometry = true;
-            t.tile_width = positive(get("tile-width"), "--tile-width");
-            t.tile_height = positive(get("tile-height"), "--tile-height");
-        } else if (traversal == "stride") {
-            t.elements = positive(get("elements-per-thread", "1"), "--elements-per-thread");
-        } else {
-            throw std::invalid_argument(prefix + "traversal expects stride or tiled");
-        }
-
-        if (k == Kernel::histogram) {
-            const auto memory = get("memory-strategy");
-            const auto agg = get("aggregation-strategy", memory == "global" ? "global" : "block");
-            if (agg == "global") t.aggregation = Aggregation::global;
-            else if (agg == "warp") t.aggregation = Aggregation::warp;
-            else if (agg == "block") t.aggregation = Aggregation::block;
-            else if (agg == "partial") t.aggregation = Aggregation::partial;
-            else throw std::invalid_argument("histogram aggregation expects global, warp, block or partial");
-            const bool shared = agg == "block" || agg == "partial";
-            if (!memory.empty() && memory != (shared ? "shared" : "global")) {
-                throw std::invalid_argument("histogram memory strategy must match aggregation (shared or global)");
-            }
-            if (shared) {
-                t.replicas = positive(get("partial-histograms", "1"), "--partial-histograms");
-                t.padding = static_cast<unsigned>(unsigned_value(get("padding","0"), "--padding", UINT32_MAX, true));
-                if (t.padding && t.replicas == 1) {
-                    throw std::invalid_argument("padding requires multiple shared histogram replicas");
-                }
-            }
-        }
-        if (k == Kernel::rs || k == Kernel::fidelity) {
-            const auto reduction = get("reduction-strategy", "shuffle");
-            if (reduction == "shared") t.reduction = Reduction::shared;
-            else if (reduction == "thread") t.reduction = Reduction::thread;
-            else if (reduction == "shuffle") t.reduction = Reduction::shuffle;
-            else throw std::invalid_argument(prefix + "reduction-strategy expects thread, shared or shuffle");
-        }
-        if (t.aggregation == Aggregation::warp || t.reduction == Reduction::shuffle) {
-            t.subgroup = positive(get("subgroup-size", "32"), "--subgroup-size");
-            if (t.subgroup < 2 || t.subgroup > 32 || (t.subgroup & (t.subgroup - 1))) {
-                throw std::invalid_argument("--subgroup-size expects 2, 4, 8, 16 or 32");
-            }
-        }
-        if (t.aggregation == Aggregation::block || t.aggregation == Aggregation::partial ||
-            t.reduction == Reduction::shared) {
-            const auto bytes = get("shared-memory-bytes");
-            if (!bytes.empty()) t.requested_bytes = unsigned_value(bytes, "--shared-memory-bytes", UINT64_MAX);
-        }
-    };
-    if (operation == Operation::analyze) {
-        stage(Kernel::histogram);
-        stage(Kernel::rs);
-    } else {
-        stage(operation == Operation::generate ? Kernel::fixture : Kernel::fidelity);
+        parse_traversal(opts, t, config.overrides.at(index).spatial, config.defaults.spatial);
+        if (k == Kernel::histogram) parse_histogram(opts, t);
+        if (k == Kernel::rs || k == Kernel::fidelity) t.reduction = parse_reduction(opts);
+        parse_resources(opts, t);
     }
 }
 

@@ -3,6 +3,7 @@
 #include <charconv>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace stegano::execution {
 
@@ -71,40 +72,35 @@ Shape shape(std::string_view text, const std::string& flag, bool grid) {
     return {dims[0], dims[1], dims[2]};
 }
 
-// Consume complete choices at each scope. An override replaces the entire
-// grid (including mode), or the entire block, never an individual axis.
-KernelConfig scope(Options& pending, const std::string& prefix) {
-    const auto take = [&](const char* field) {
-        const auto node = pending.extract(prefix + field);
-        return node.empty() ? std::string{} : node.mapped();
-    };
-    KernelConfig config;
-    const auto geometry = take("geometry");
-    if (!geometry.empty()) {
-        if (geometry != "1d" && geometry != "2d") {
-            throw std::invalid_argument(prefix + "geometry expects 1d or 2d");
-        }
-        config.spatial = geometry == "2d";
-    }
+std::string take(Options& pending, const std::string& key) {
+    auto node = pending.extract(key);
+    return node.empty() ? std::string{} : std::move(node.mapped());
+}
 
-    const auto block = take("block-dim");
-    const auto threads = take("threads-per-block");
-    const auto warps = take("warps-per-block");
+std::optional<BlockChoice> parse_block(Options& pending, const std::string& prefix) {
+    const auto block = take(pending, prefix + "block-dim");
+    const auto threads = take(pending, prefix + "threads-per-block");
+    const auto warps = take(pending, prefix + "warps-per-block");
     if ((!block.empty() + !threads.empty() + !warps.empty()) > 1) {
         throw std::invalid_argument(prefix + "block-dim, threads-per-block and warps-per-block conflict");
     }
     if (!block.empty()) {
-        config.block = BlockChoice{shape(block, prefix + "block-dim", false), 0};
-    } else if (!threads.empty()) {
-        config.block = BlockChoice{{component(threads, prefix + "threads-per-block")}, 0};
-    } else if (!warps.empty()) {
-        config.block = BlockChoice{{}, component(warps, prefix + "warps-per-block")};
+        return BlockChoice{shape(block, prefix + "block-dim", false), 0};
     }
+    if (!threads.empty()) {
+        return BlockChoice{{component(threads, prefix + "threads-per-block")}, 0};
+    }
+    if (!warps.empty()) {
+        return BlockChoice{{}, component(warps, prefix + "warps-per-block")};
+    }
+    return std::nullopt;
+}
 
-    const auto mode = take("grid-mode");
-    const auto grid = take("grid-dim");
-    const auto blocks = take("num-blocks");
-    const auto limit = take("grid-limit");
+std::optional<GridChoice> parse_grid(Options& pending, const std::string& prefix) {
+    const auto mode = take(pending, prefix + "grid-mode");
+    const auto grid = take(pending, prefix + "grid-dim");
+    const auto blocks = take(pending, prefix + "num-blocks");
+    const auto limit = take(pending, prefix + "grid-limit");
     if ((!grid.empty() + !blocks.empty() + !limit.empty()) > 1) {
         throw std::invalid_argument(prefix + "grid-dim, num-blocks and grid-limit conflict");
     }
@@ -124,20 +120,42 @@ KernelConfig scope(Options& pending, const std::string& prefix) {
             "Use auto alone, manual with a grid, or hybrid with a limit or mixed axes");
     }
     if (!mode.empty() || choice.mode != GridMode::automatic) {
-        config.grid = choice;
+        return choice;
     }
+    return std::nullopt;
+}
+
+// Consume complete choices at each scope. An override replaces the entire
+// grid (including mode), or the entire block, never an individual axis.
+KernelConfig scope(Options& pending, const std::string& prefix) {
+    KernelConfig config;
+    const auto geometry = take(pending, prefix + "geometry");
+    if (!geometry.empty()) {
+        if (geometry != "1d" && geometry != "2d") {
+            throw std::invalid_argument(prefix + "geometry expects 1d or 2d");
+        }
+        config.spatial = geometry == "2d";
+    }
+
+    config.block = parse_block(pending, prefix);
+    config.grid = parse_grid(pending, prefix);
     return config;
 }
 
-bool active(Kernel kernel, Operation op) {
-    if (kernel == Kernel::fixture) return op == Operation::generate;
-    if (kernel == Kernel::fidelity) return op == Operation::verify;
-    return op == Operation::analyze;
+// The merge is conditional on histogram tuning and has a separate 1D grid.
+std::vector<Kernel> primary_kernels(Operation operation) {
+    switch (operation) {
+        case Operation::analyze: return {Kernel::histogram, Kernel::rs};
+        case Operation::generate: return {Kernel::fixture};
+        case Operation::verify: return {Kernel::fidelity};
+    }
+    throw std::invalid_argument("unknown operation");
 }
 
 } // namespace
 
-void parse_optimization(Options& pending, ExecutionConfig& config, Operation operation);
+void parse_optimization(const Options& source, Options& pending, ExecutionConfig& config,
+                        const std::vector<Kernel>& kernels);
 
 ExecutionConfig parse_config(const Options& options, Operation operation) {
     ExecutionConfig config;
@@ -164,14 +182,12 @@ ExecutionConfig parse_config(const Options& options, Operation operation) {
     // Parse the common launch policy once, then the active per-kernel
     // overrides (e.g. --rs-block-dim). resolve() later checks device limits.
     config.defaults = scope(pending, "--");
-    for (auto k : {Kernel::histogram, Kernel::rs, Kernel::fixture, Kernel::fidelity}) {
-        if (active(k, operation)) {
-            config.overrides[static_cast<std::size_t>(k)] =
-                scope(pending, std::string("--") + name(k) + "-");
-        }
+    const auto kernels = primary_kernels(operation);
+    for (auto k : kernels) {
+        config.overrides[static_cast<std::size_t>(k)] = scope(pending, std::string("--") + name(k) + "-");
     }
     if (config.backend == "cuda-optimized") {
-        parse_optimization(pending, config, operation);
+        parse_optimization(options, pending, config, kernels);
         if (operation == Operation::analyze &&
             config.tuning.at(static_cast<std::size_t>(Kernel::histogram)).aggregation == Aggregation::partial) {
             auto& merge = config.overrides.at(static_cast<std::size_t>(Kernel::merge));

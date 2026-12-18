@@ -30,7 +30,7 @@ funzioni della tabella.
 | 3 · Griglia | [`resolve`, `resolve_block`, `make_mapping`, `resolve_grid`](../src/execution/launch.cpp) | Per ogni kernel la CPU decide il dominio di lavoro, il numero di thread per blocco, l'area coperta a ogni visita e il numero di blocchi. |
 | 4 · Memoria e lancio | [`Slot::allocate`](../src/compute/cuda/workspace.cuh) → [`process_wave`, `Chunk::launch`](../src/compute/cuda/optimized_pipeline.cuh) | La CPU prepara la memoria con `cudaMalloc`, trasferisce i dati e lancia i kernel con `<<<grid, block, bytes, stream>>>`. Il terzo argomento specifica i byte di memoria condivisa dinamica per blocco. |
 | 5 · Assegnazione | [`traverse`](../src/compute/cuda/kernels/optimized.cuh) → [`Mapping::visit`](../include/stegano/execution/traversal.hpp) | Sulla GPU il ciclo esterno seleziona le regioni del blocco. Il ciclo interno assegna a ciascun thread gli elementi della regione. La funzione `fn` elabora ogni indice valido. |
-| 6 · Risultati | [`Chunk::finish`](../src/compute/cuda/optimized_pipeline.cuh) → [`AnalysisService`](../src/application/analysis_service.cpp) | La CPU combina i conteggi delle fasce, li confronta con il [calcolo seriale](../src/compute/cpu/cpu_serial_backend.cpp) e li passa all'[interprete statistico](../src/statistics/statistics_interpreter.cpp). |
+| 6 · Risultati | [`Chunk::finish`](../src/compute/cuda/optimized_pipeline.cuh) → [`BenchmarkRunner`](../src/application/benchmark_runner.hpp) | La CPU combina i conteggi delle fasce. In una chiamata singola il runner li confronta con il [calcolo seriale](../src/compute/cpu/cpu_serial_backend.cpp) prima dell'[interpretazione](../src/statistics/statistics_interpreter.cpp). Nelle prove ripetute cronometra anche l'interpretazione su entrambi i percorsi, poi confronta i conteggi fuori dal cronometro. |
 
 ### Esempio verificabile con 570 × 428 pixel
 
@@ -80,7 +80,8 @@ corrispondente è [`cursor()`](../src/compute/cuda/kernels/naive.cuh).
 
 ## Configuration flow
 
-The [CLI](../src/cli/main.cpp) parses command-specific options. The
+The [CLI](../src/cli/main.cpp) dispatches commands after the
+[argument parser](../src/cli/options.cpp) consumes command-specific options. The
 [execution parser](../src/execution/config.cpp) groups common and scoped
 choices by kernel. [make_backend](../src/compute/backend_factory.cpp) accepts
 the configuration or a backend name. [Launch resolution](../src/execution/launch.cpp)
@@ -114,7 +115,7 @@ flowchart LR
 | Application and reporting | Keep execution records alongside numerical results. Require raw agreement before accepting a score comparison. ReportWriter only serializes. Retain the M01–M03 command behavior and versioned report formats. Version any incompatible schema change. |
 
 M05 adds memory policies. Introduce device lists and scheduling with M06,
-benchmark configuration with M07 and CPU worker policies with M08. Nest related
+benchmark configuration with M07 and CPU and GPU scheduling with M08A and M08B. Nest related
 values where they are used. A batch composes single-device workers. A single
 launch never spans devices.
 
@@ -158,9 +159,10 @@ inputs are user controls in the executing binary.
 | Directly runtime-configurable | Synthetic width, height, distribution, intensity and seed | M04. Separate from file metadata and M03 experiment settings. |
 | Directly runtime-configurable | Mapping variant, elements per thread, tile width and height, memory, aggregation and reduction strategies, padding, partial histogram layout or count, dynamic shared bytes | M05 where a kernel implements each choice. |
 | Directly runtime-configurable | Host memory policy, transfer mode, allocation or reuse, stream count and requested overlap | M05. Batched transfers require batch support. |
-| Directly runtime-configurable | Requested GPU count or IDs, per-device policy, image count, batch size, static assignment, per-device image quotas, streams per GPU | M06. Counts, quotas and assignments must agree. |
 | Directly runtime-configurable | Candidate sets, algorithm selection where independently supported, warmups, repetitions, experiment count, time and memory limits | M07. An algorithm selector can only select defined computations. |
-| Directly runtime-configurable | CPU thread count, chunk size and unit, static or dynamic scheduling, local aggregation, dynamic GPU load balancing | M08. Worker count and physical core count are separate. |
+| Directly runtime-configurable | Requested GPU count or IDs, per-device policy, image count, batch size, static assignment, per-device image quotas, streams per GPU | M06. Counts, quotas and assignments must agree. |
+| Directly runtime-configurable | CPU thread count, chunk size and unit, static or dynamic scheduling, local aggregation | M08A. Worker count and physical core count are separate. |
+| Directly runtime-configurable | Tile assignment, tiles per claim and assignment tracing | M08B. Keep GPU tile scheduling independent of M06 image distribution. |
 | Indirectly configurable | Automatic grid size, work per launched thread, contention, resource pressure, residency and opportunities for overlap | Affected by the work domain, distribution, mapping, block size, strategy and queue depth. No target guarantees a hardware outcome. |
 | Compile-time configurable | CUDA build inclusion, target architectures, compiler flags, compiled specializations and available kernel variants | CMake and toolchain choices. Runtime selects only variants already built. |
 | Derived from configuration | Effective block and grid products, total threads, warps, lane fill, work items, tile area, tails, byte requirements, automatic axes, requested device-list length | Checked calculation from the effective plan, input and queried limits. |
@@ -183,7 +185,8 @@ CUDA requests. The execution report is available on either backend.
 | Option | Meaning and validation |
 | --- | --- |
 | `--backend cuda-naive --device D` | Select one visible runtime ordinal. If omitted for CUDA, use ordinal 0 after discovery and record its identity. The application default remains serial CPU. |
-| `--execution-output NEW_JSON` | Export a separate execution record to a fresh path. Preserve the existing meaning of `--output` for the scientific report or generated image. |
+| `--execution-output NEW_JSON` | Export a separate execution record to a fresh path. Enables one warmup and ten measured repetitions by default. Preserve the existing meaning of `--output` for the scientific report or generated image. |
+| `--warmup 1..100`, `--repetitions 10..1000` | Enable or customize repeated single-input measurements. Text mode can show them without a file. JSON result mode requires a separate execution output for measurements. Use `--repetitions 1` alone for a single call, with no speedup. With no timing or execution output options the default remains one call. |
 | `--geometry 1d` or `2d` | Default linear traversal. Spatial traversal uses independent X and Y coordinates. |
 | `--block-dim X[,Y[,Z]]` | Exact thread-block shape. Alternatively use `--threads-per-block T` for `(T,1,1)` or `--warps-per-block P` for `(P × warpSize,1,1)`. |
 | `--grid-dim X[,Y[,Z]]` | Exact block counts along each axis. `--num-blocks G` is shorthand for `(G,1,1)`. Both are independent of the block choice. |
@@ -366,7 +369,16 @@ Device discovery, file I/O, the separate serial comparison and statistical
 interpretation fall outside that path. The three CUDA event fields sum
 upload, kernel-phase and download intervals across bands. Intervals can
 include stream delays and idle gaps. Concurrent intervals can overlap.
-Use the host clock for elapsed time. These single calls establish no speedup.
+These diagnostics belong to the final call. The top-level `performance`
+object uses [paired host timings](experiments.md#current-single-input-measurements)
+for speedup, with the same interpretation on both sides. A one-shot diagnostic
+has `performance: null`.
+
+Each launch records `threads_with_work`, `max_items_per_thread`,
+`thread_efficiency` and `load_balance_efficiency`. They follow the [logical
+mapping](#dai-pixel-ai-thread), including revisited tiles, clipped edges and
+idle threads. They apply per instance. Both efficiencies are null for
+`no_work`. These fractions measure neither elapsed time nor warp occupancy.
 
 `achieved_occupancy` remains null in standalone CLI reports. Section 11c
 can profile a separate default optimized launch using Nsight Compute,
@@ -384,8 +396,9 @@ define the evidence required before use.
 | First stage | Proposed options | Applicability |
 | --- | --- | --- |
 | M06 | `--gpu-count`, `--devices`, `--matrix-count`, `--batch-size`, `--schedule`, `--images-per-device` | Physical devices, total generated images, maximum in-flight images and static ownership. Reject disagreement with an explicit input list. |
-| M07 | `--config`, `--algorithm`, `--warmup`, `--repetitions`, `--max-cases`, `--max-seconds`, `--max-bytes` | Versioned cases and budgets. Select only independently supported computations. Bind the CPU reference to the same selection. |
-| M08 | `--cpu-threads`, `--chunk-size`, `--schedule` | CPU workers and static or dynamic assignment. Use pixels for pixel loops, whole groups for RS and whole images for inter-device scheduling. |
+| M07 | `--config`, `--algorithm`, `--max-cases`, `--max-seconds`, `--max-bytes` | Versioned cases and budgets. Select only independently supported computations. Bind the CPU reference to the same selection. |
+| M08A | `--cpu-threads`, `--chunk-size`, `--schedule` | CPU workers and static or dynamic assignment. Use pixels for pixel loops, whole groups for RS. |
+| M08B | `--tile-schedule`, `--tiles-per-claim`, `--trace-assignments` | Proposed controls for one block per tile, contiguous, cyclic or dynamic assignment. Only dynamic claims accept a positive chunk size. Collect traces separately from timing. |
 
 ## Validation and run records
 
@@ -450,7 +463,7 @@ example. The count of active lanes during execution requires measurement.
 
 ### Evidence per execution
 
-The [execution JSON writer](../src/io/report_writer.cpp) emits
+The [execution JSON writer](../src/io/execution_report.cpp) emits
 `steganocuda.execution.v1` when given `--execution-output NEW_JSON`.
 `requested` preserves explicit CLI strings, `workload` identifies the
 input, and `effective` holds the backend, device and per-kernel plans.

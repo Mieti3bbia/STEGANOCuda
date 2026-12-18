@@ -1,5 +1,6 @@
 #include "check.hpp"
 #include "stegano/execution/config.hpp"
+#include "stegano/execution/performance.hpp"
 #include "stegano/execution/traversal.hpp"
 
 #include <algorithm>
@@ -72,17 +73,32 @@ void policies() {
 // the kernel, with a separate counter for each logical work item.
 void check_coverage(const Launch& p) {
     std::vector<unsigned> seen(static_cast<std::size_t>(p.work_items));
+    std::uint64_t useful{}, peak{};
     for (unsigned by = 0; by < p.grid.y; ++by) {
         for (unsigned bx = 0; bx < p.grid.x; ++bx) {
             for (unsigned ty = 0; ty < p.block.y; ++ty) {
                 for (unsigned tx = 0; tx < p.block.x; ++tx) {
+                    std::uint64_t assigned{};
                     p.mapping.visit(bx, by, p.grid.x, p.grid.y, tx, ty, p.block.x, p.block.y,
-                                    [&](std::size_t i) { ++seen.at(i); });
+                                    [&](std::size_t i) { ++seen.at(i); ++assigned; });
+                    if (assigned) ++useful;
+                    peak = std::max(peak, assigned);
                 }
             }
         }
     }
     for (auto visits : seen) check(visits == 1, "unique coverage");
+    const auto work = work_distribution(p);
+    check(work.threads_with_work == useful && useful <= p.threads, "threads assigned any item");
+    check(work.max_items_per_thread == peak, "busiest thread agrees with actual traversal");
+    if (peak) {
+        const auto threads = static_cast<double>(p.threads);
+        check(work.thread_efficiency == static_cast<double>(useful) / threads, "thread efficiency");
+        check(work.load_balance_efficiency == static_cast<double>(p.work_items) / threads /
+              static_cast<double>(peak), "load balance");
+    } else {
+        check(!work.thread_efficiency && !work.load_balance_efficiency, "no work, no ratio");
+    }
 }
 
 // Reproduce the 570 x 428 example without requiring its JPEG or a GPU.
@@ -101,6 +117,8 @@ void image_example() {
               "histogram grid");
         check(groups.grid.x == (manual ? 32U : 9U) && groups.grid.y == (manual ? 8U : 27U),
               "RS grid");
+        check(work_distribution(histogram).threads_with_work == (manual ? 65536U : 243960U), "histogram threads");
+        check(work_distribution(groups).threads_with_work == (manual ? 18176U : 60776U), "RS threads");
         check_coverage(histogram);
         check_coverage(groups);
 

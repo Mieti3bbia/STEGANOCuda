@@ -59,6 +59,17 @@ struct Optimization {
     unsigned elements{1}, tile_width{}, tile_height{};
     unsigned replicas{1}, padding{}, subgroup{32};
     std::uint64_t requested_bytes{}; // Zero requests the exact requirement.
+
+    // Used by option validation, the launch planner and the execution report.
+    bool shared_histogram() const {
+        return aggregation == Aggregation::block || aggregation == Aggregation::partial;
+    }
+    bool uses_subgroups() const {
+        return aggregation == Aggregation::warp || reduction == Reduction::shuffle;
+    }
+    bool valid_subgroup() const {
+        return subgroup >= 2 && subgroup <= 32 && (subgroup & (subgroup - 1)) == 0;
+    }
 };
 
 struct MemoryConfig {

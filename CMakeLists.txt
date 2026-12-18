@@ -32,13 +32,14 @@ add_library(stegano_domain STATIC src/domain/image.cpp src/domain/fixture.cpp sr
 target_include_directories(stegano_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 add_library(stegano_execution STATIC src/execution/config.cpp src/execution/launch.cpp
-                                    src/execution/optimization.cpp)
+                                    src/execution/optimization.cpp src/execution/performance.cpp)
 target_include_directories(stegano_execution PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 add_library(stegano_io STATIC
     src/io/pgm_codec.cpp
     src/io/fixture_files.cpp
     src/io/report_writer.cpp
+    src/io/execution_report.cpp
     src/io/write_new.cpp)
 target_link_libraries(stegano_io PUBLIC stegano_domain stegano_execution)
 
@@ -59,88 +60,75 @@ if(STEGANO_ENABLE_CUDA)
     set_target_properties(stegano_analysis PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
 endif()
 
-add_executable(steganocuda src/cli/main.cpp)
+add_executable(steganocuda src/cli/main.cpp src/cli/options.cpp)
 target_link_libraries(steganocuda PRIVATE stegano_io stegano_analysis)
 
 include(CTest)
-if(BUILD_TESTING)
-    add_executable(stegano_build_smoke tests/integration/build_smoke.cpp)
-    add_test(NAME build.cpu COMMAND stegano_build_smoke)
+if(NOT BUILD_TESTING)
+    return()
+endif()
 
-    add_executable(test_image tests/unit/image.cpp)
-    target_link_libraries(test_image PRIVATE stegano_domain)
-    add_test(NAME domain.image COMMAND test_image)
+set(fixtures "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 
-    add_executable(test_pgm_codec tests/unit/pgm_codec.cpp)
-    target_link_libraries(test_pgm_codec PRIVATE stegano_io)
-    add_test(NAME io.pgm COMMAND test_pgm_codec)
+function(add_unit name source)
+    add_executable(test_${source} tests/unit/${source}.cpp)
+    target_link_libraries(test_${source} PRIVATE ${ARGN})
+    add_test(NAME ${name} COMMAND test_${source})
+    set_tests_properties(${name} PROPERTIES LABELS "cpu")
+endfunction()
 
-    add_test(NAME cli.pgm COMMAND ${CMAKE_COMMAND}
+function(add_cli_test name script)
+    add_test(NAME cli.${name} COMMAND ${CMAKE_COMMAND}
         "-DCLI=$<TARGET_FILE:steganocuda>"
-        "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tiny.pgm"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/cli.cmake")
-    set_tests_properties(build.cpu domain.image io.pgm cli.pgm PROPERTIES LABELS "cpu")
-
-    foreach(unit IN ITEMS histogram pair_score rs)
-        add_executable(test_${unit} tests/unit/${unit}.cpp)
-        target_link_libraries(test_${unit} PRIVATE stegano_analysis)
-        add_test(NAME analysis.${unit} COMMAND test_${unit})
-        set_tests_properties(analysis.${unit} PROPERTIES LABELS "cpu")
-    endforeach()
-
-    add_test(NAME cli.analyze COMMAND ${CMAKE_COMMAND}
-        "-DCLI=$<TARGET_FILE:steganocuda>"
-        "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/analyze.cmake")
-    set_tests_properties(cli.analyze PROPERTIES LABELS "cpu")
-
-    foreach(unit IN ITEMS fixture fidelity)
-        add_executable(test_${unit} tests/unit/${unit}.cpp)
-        target_link_libraries(test_${unit} PRIVATE stegano_analysis)
-        add_test(NAME experiment.${unit} COMMAND test_${unit})
-        set_tests_properties(experiment.${unit} PROPERTIES LABELS "cpu")
-    endforeach()
-
-    add_executable(test_fixture_files tests/integration/fixture_generation.cpp)
-    target_include_directories(test_fixture_files PRIVATE tests/unit)
-    target_link_libraries(test_fixture_files PRIVATE stegano_io stegano_analysis)
-    add_test(NAME io.fixture COMMAND test_fixture_files)
-    add_test(NAME cli.fixture COMMAND ${CMAKE_COMMAND}
-        "-DCLI=$<TARGET_FILE:steganocuda>"
-        "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixture_cli.cmake")
-    set_tests_properties(io.fixture cli.fixture PROPERTIES LABELS "cpu")
-
-    foreach(unit IN ITEMS launch matrix optimization)
-        add_executable(test_${unit} tests/unit/${unit}.cpp)
-        target_link_libraries(test_${unit} PRIVATE stegano_analysis)
-        add_test(NAME execution.${unit} COMMAND test_${unit})
-        set_tests_properties(execution.${unit} PROPERTIES LABELS "cpu")
-    endforeach()
-    add_test(NAME cli.execution COMMAND ${CMAKE_COMMAND}
-        "-DCLI=$<TARGET_FILE:steganocuda>"
-        "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+        "-DFIXTURE=${fixtures}/tiny.pgm"
+        "-DFIXTURES=${fixtures}"
         "-DWITH_CUDA=${STEGANO_ENABLE_CUDA}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/execution_cli.cmake")
-    set_tests_properties(cli.execution PROPERTIES LABELS "cpu")
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/${script}.cmake")
+    set_tests_properties(cli.${name} PROPERTIES LABELS "cpu")
+endfunction()
 
-    if(STEGANO_ENABLE_CUDA)
-        add_executable(stegano_cuda_smoke tests/integration/cuda_smoke.cu)
-        add_test(NAME build.cuda COMMAND stegano_cuda_smoke)
-        set_tests_properties(build.cuda PROPERTIES LABELS "cuda" SKIP_RETURN_CODE 77)
+add_executable(stegano_build_smoke tests/integration/build_smoke.cpp)
+add_test(NAME build.cpu COMMAND stegano_build_smoke)
+set_tests_properties(build.cpu PROPERTIES LABELS "cpu")
 
-        add_executable(test_backend_agreement tests/integration/backend_agreement.cpp)
-        target_include_directories(test_backend_agreement PRIVATE tests/unit)
-        target_link_libraries(test_backend_agreement PRIVATE stegano_analysis stegano_io CUDA::cudart)
-        add_test(NAME cuda.agreement COMMAND test_backend_agreement
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-        set_tests_properties(cuda.agreement PROPERTIES LABELS "cuda" SKIP_RETURN_CODE 77)
+add_unit(domain.image image stegano_domain)
+add_unit(io.pgm pgm_codec stegano_io)
+add_cli_test(pgm cli)
 
-        add_executable(test_optimized tests/integration/optimized.cpp)
-        target_include_directories(test_optimized PRIVATE tests/unit)
-        target_link_libraries(test_optimized PRIVATE stegano_analysis stegano_io CUDA::cudart)
-        add_test(NAME cuda.optimized COMMAND test_optimized
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-        set_tests_properties(cuda.optimized PROPERTIES LABELS "cuda" SKIP_RETURN_CODE 77)
-    endif()
+foreach(unit IN ITEMS histogram pair_score rs)
+    add_unit(analysis.${unit} ${unit} stegano_analysis)
+endforeach()
+add_cli_test(analyze analyze)
+
+foreach(unit IN ITEMS fixture fidelity)
+    add_unit(experiment.${unit} ${unit} stegano_analysis)
+endforeach()
+add_executable(test_fixture_files tests/integration/fixture_generation.cpp)
+target_include_directories(test_fixture_files PRIVATE tests/unit)
+target_link_libraries(test_fixture_files PRIVATE stegano_io stegano_analysis)
+add_test(NAME io.fixture COMMAND test_fixture_files)
+set_tests_properties(io.fixture PROPERTIES LABELS "cpu")
+add_cli_test(fixture fixture_cli)
+
+add_unit(execution.launch launch stegano_execution)
+add_unit(execution.matrix matrix stegano_analysis)
+add_unit(execution.optimization optimization stegano_execution)
+add_unit(execution.performance performance stegano_analysis stegano_io)
+add_cli_test(execution execution_cli)
+
+if(STEGANO_ENABLE_CUDA)
+    add_executable(stegano_cuda_smoke tests/integration/cuda_smoke.cu)
+    add_test(NAME build.cuda COMMAND stegano_cuda_smoke)
+
+    function(add_cuda_test name source)
+        add_executable(test_${source} tests/integration/${source}.cpp)
+        target_include_directories(test_${source} PRIVATE tests/unit)
+        target_link_libraries(test_${source} PRIVATE stegano_analysis stegano_io CUDA::cudart)
+        add_test(NAME cuda.${name} COMMAND test_${source} "${fixtures}")
+    endfunction()
+
+    add_cuda_test(agreement backend_agreement)
+    add_cuda_test(optimized optimized)
+    set_tests_properties(build.cuda cuda.agreement cuda.optimized PROPERTIES
+        LABELS "cuda" SKIP_RETURN_CODE 77)
 endif()

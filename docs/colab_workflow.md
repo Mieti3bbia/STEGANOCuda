@@ -96,13 +96,29 @@ and its matching notebook, or the M04 commit
 
 ## Validate M05 on Colab
 
+For the current extension use the [repository notebook](../notebooks/SteganoCUDA_Colab.ipynb)
+and matching updated sources. Section 10 expects **17 CPU tests** including
+`execution.performance` and three CUDA tests. Section 11a controls `WARMUP`
+and `REPETITIONS`. Each measured CUDA call times its own serial reference
+in the same executable. The notebook checks medians, IQR, speedup and the
+per-kernel work fractions. Section 11c uses `--repetitions 1` for profiling.
+Section 13 includes the samples in the execution JSON files. See the
+[metrics guide](../README.md#6-speedup-ed-efficienza) and the
+[verified Performance run](algorithm_traceability.md#performance-colab-validation).
+To explore input size after saving the default run, start a new run at
+section 07. In section 11a set both `MATRIX_WIDTH` and `MATRIX_HEIGHT` to
+2048, keep all other settings fixed and continue through export. Compare
+the two runs using the median times in `matrix-gpu-execution.json` and
+`matrix-optimized-execution.json`. Check the speedup against the CPU
+median in the same file.
+
 The [validated M05 snapshot](algorithm_traceability.md#m05-colab-validation)
 is based on the M04 commit above. Use its recorded source ZIP to reproduce
 the compiled code. Section 11c in the updated notebook accepts the kernel
 signatures recorded by Nsight Compute in that run. The notebook inside
 the original ZIP predates this parser fix.
 
-### Prepared notebook
+### Original M05 validation notebook
 
 1. Open `build/SteganoCUDA-M05-Validate.ipynb` in a fresh GPU runtime.
    Keep `MODE = "cuda"` and `DOWNLOAD = True` for the acceptance run.
@@ -203,7 +219,8 @@ cmp "$cover" "$run/control.pgm"
     --format json
 ```
 
-Expect 16 CPU passes. The CLI tests parse JSON and verify error handling.
+Expect 16 CPU passes for the original M05 snapshot and 17 for the performance
+extension. The CLI tests parse JSON and verify error handling.
 The 5 × 6 image gives Q = 10.8, χ² = 5.4, df = 1, an upper tail near
 0.02013675155 and an RS rate near 0.38196601125 bits/pixel. The tiny image
 must have null estimates with `insufficient_categories` and
@@ -394,7 +411,9 @@ CUDA targets. Colab supplies settings to the same public CLI as a terminal.
 | Single configuration | M04 | Print the exact command and record requested and effective values. A changed launch shape requires no rebuild. |
 | Numerical comparison | M04 | Run CPU and CUDA on identical inputs. Save exact integer comparisons, floating differences, statuses and negative cases. A skipped device test cannot count as a pass. |
 | Memory and transfers | M05 | Select supported variants and record constraints, effective allocation, transfer and stream policies. |
-| Devices and scheduling | M06, M08 | Select physical devices, per-device controls and bounded assignments. Add CPU worker and dynamic scheduling controls in M08. |
+| Multi-GPU batches | M06 | Select distinct devices, bounded batches and static assignment. Record hardware skips separately. |
+| CPU scheduling | M08A | Add CPU worker and dynamic scheduling controls. |
+| GPU tile scheduling | M08B | Run the [scheduling study](experiments.md#m08b-scheduling-study) on one GPU. Export assignment traces separately from timed samples. |
 | Sweeps and visualization | M07 | Offer an explicit small run and opt-in bounded sweeps. Plot only verified comparisons. Label units, timing boundaries, variability and unavailable combinations. |
 | Results and export | M04–M09 | Export logs, reports and configuration with a single run ID. Add raw measurements, CSV, JSON and plots as implemented. Detect incomplete exports and retain failure diagnostics. |
 

@@ -5,7 +5,8 @@ UC-03 on the sequential CPU. M03 adds UC-01 and UC-02 on the same backend.
 M04 implements the corresponding single-GPU computations under FR05 and
 [passed validation on one Tesla T4](#m04-colab-validation).
 M05 implements FR06 and [passed the three-backend comparison](#m05-colab-validation).
-FR07–FR08 describe planned work.
+The [single-input timing extension](#single-input-speedup-and-work-distribution)
+covers part of FR08. FR07 is planned for M06. Broader FR08 sweeps remain planned.
 The CPU and CUDA smoke tests cover toolchain
 and device discovery separately. Use the [source inventory](source_inventory.md)
 to identify the reviewed versions of P01–P20 and T01–T07.
@@ -30,7 +31,7 @@ identify the checks required before claiming backend equivalence.
 | UC-01–03, FR05 (M04) | Serial CPU and naive CUDA. Specification §5 variant V2, T01–T02 | `src/compute/cuda/cuda_backend.cu`, `src/compute/cuda/kernels/naive.cuh`, `src/execution/` | `execution.launch`, `execution.matrix`, `cli.execution`, `build.cuda` and `cuda.agreement` |
 | UC-01–03, FR06 (M05) | [Optimized CUDA](#m05-optimized-cuda). Specification §5, P11, P13–P14, T01–T04 | `src/compute/cuda/kernels/optimized.cuh`, `src/compute/cuda/optimized_pipeline.cuh`, `src/execution/optimization.cpp` | `execution.optimization`, `cli.execution`, `cuda.optimized` |
 | UC-04, FR07 | Bounded independent jobs, stable per-image results. Specification §6.1, P15–P16 and T06 | `src/application/batch_executor.cpp`, `src/execution/` | `tests/integration/batch.cpp` for ordering, exactly-once completion, corrupt images, duplicate IDs and conditional physical device checks |
-| UC-05, FR08 | Comparable workloads, validation, timing and export. Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.cpp`, `src/statistics/result_comparator.cpp`, `src/io/report_writer.cpp` | `tests/integration/benchmark_report.cpp` for metadata, mismatches, missing hardware, valid JSON and escaped CSV |
+| UC-05, FR08 (partial) | [Single-input timing and validation](#single-input-speedup-and-work-distribution). Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.hpp`, `src/execution/performance.cpp`, `src/statistics/result_comparator.cpp`, `src/io/execution_report.cpp` | `execution.performance`, `execution.optimization`, `cli.execution`, `cli.fixture`, `cuda.optimized`. Sweeps and CSV remain planned. |
 
 ## M01 validation
 
@@ -40,7 +41,7 @@ checks decimal fields, the product of the dimensions and the remaining length
 of a seekable input before allocating. For H header bytes and N samples, a
 read takes O(H + N) time and O(N) image storage. A copy writes a canonical
 header and the same N bytes to an exclusively created file. The
-[CLI format contract](../README.md#inspect-or-copy-an-image) records the
+[CLI format contract](../README.md#ispezionare-e-copiare-un-pgm) records the
 CRLF convention and the single-image restriction.
 
 The hand-authored `tests/fixtures/tiny.pgm` has rows `[10, 35, 0]` and
@@ -525,8 +526,7 @@ one block respectively. These measurements apply only to those launches.
 
 The corrected notebook parser passed local replay against the archived CSV.
 The original ZIP remains unchanged. Compute Sanitizer was disabled.
-Actual copy/compute overlap, speedup and physical multi-GPU operation
-remain unverified.
+That run did not measure copy/compute overlap, speedup or multi-GPU scaling.
 
 ### M05 work mapping refactor
 
@@ -543,7 +543,71 @@ exit codes. A separate host comparison found identical plans or rejection
 messages for 23,520 combinations of kernel, dimensions and launch options.
 NVRTC 13.0.88 produced byte-identical kernel binaries for sm_75, sm_80,
 sm_90 and sm_120. The Linux CUDA CLI and three test programs linked for
-sm_75. The refactored host code still awaits execution on a physical GPU.
+sm_75. The [Performance run](#performance-colab-validation) subsequently
+exercised the shared mapping on a Tesla T4.
+
+### Single-input speedup and work distribution
+
+The [paired runner](../src/application/benchmark_runner.hpp) implements the
+single-input part of FR08 for analysis, generation and verification. The
+[timing protocol](experiments.md#current-single-input-measurements) defines
+the scope. The [performance calculations](../src/execution/performance.cpp)
+derive speedup from host medians and per-kernel work fractions from the
+mapping. [Host tests](../tests/unit/performance.cpp) cover timing arithmetic,
+slowdowns and failed comparisons. The [coverage test](../tests/unit/optimization.cpp)
+enumerates the actual index visits to check both assignment counts.
+The updated [CUDA test](../tests/integration/optimized.cpp) requires paired
+measurements on both single-device backends.
+
+All 17 CPU tests passed locally in Release and strict Debug with AddressSanitizer
+and UndefinedBehaviorSanitizer. The Linux CUDA CLI and three test programs
+cross-compiled and linked for sm_75. These checks do not measure T4 speedup.
+
+### Performance Colab validation
+
+On 17 December 2026, run `20261217T175154Z_141a34d7b418_vy03pk8m`
+tested the Performance working-tree snapshot on one Tesla T4 (compute
+capability 7.5, 15,360 MiB, driver 580.82.07). Both Release builds used
+Ubuntu 24.04.5 LTS, GCC 13.3.0 and CMake/CTest 3.31.10. The CUDA build
+used NVCC 13.0.88 and native architecture selection.
+
+| Archive | SHA-256 |
+| --- | --- |
+| Source snapshot | `141a34d7b418b7521c695aa6c788bac433689282e35243aa79090bdac54d2d54` |
+| Colab diagnostics | `434bed0ffe53ede7f8521f8e1474fd59db1a5c651f6d1390fbf0c2766ab9c9f2` |
+
+All 44 diagnostics entries passed CRC checks. The build logs, test reports,
+`metadata.json`, `m05-agreement.json` and `export.json` identify one run.
+The export was complete. **17/17 CPU and 3/3 CUDA tests passed without
+skips.** The matrix, two PGM analyses, generated trial and fidelity reports
+matched across all three backends after excluding the backend name.
+Recomputing the medians, interquartile ranges, speedups and thread assignment
+fractions from the exported samples and launch plans reproduced the reports.
+An independent Windows Release build from the same source ZIP passed all
+17 CPU tests in a fresh directory.
+
+The uniform 37 × 11 matrix (seed 42) contains 407 pixels and 99 complete RS
+groups. Each CUDA invocation paired its own CPU reference with one warmup
+and ten measured repetitions. Times below are [host wall times](experiments.md#current-single-input-measurements)
+in microseconds, converted from milliseconds in `matrix-gpu-execution.json`
+and `matrix-optimized-execution.json`.
+
+| CUDA backend | CPU median (µs) | CPU IQR (µs) | CUDA median (µs) | CUDA IQR (µs) | CPU median / CUDA median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `cuda-naive` | 9.6975 | 1.8340 | 344.632 | 23.33475 | 0.02814× |
+| `cuda-optimized` | 6.0105 | 0.7955 | 225.459 | 52.969 | 0.02666× |
+
+Both CUDA paths took longer than their paired CPU references. The optimized
+CUDA median was 34.58% lower than the naive CUDA median, while its paired
+CPU median also fell. The naive launch used default 256-thread blocks.
+The optimized launch used 8 × 4 blocks, two elements per thread, partial
+histograms with a merge and shuffle reduction. Several settings changed
+together. This small correctness case cannot isolate the effect of any
+one optimization or establish performance at larger resolutions.
+
+Compute Sanitizer and Nsight Compute were disabled. Achieved occupancy was
+unmeasured. The single GPU leaves `parallel_efficiency` null with status
+`single_gpu`. The [M07 benchmarks](milestones.md#m07-benchmarking) remain open.
 
 ## Boundaries for future implementation
 
@@ -557,9 +621,8 @@ sm_75. The refactored host code still awaits execution on a physical GPU.
 - The `make_backend` factory selects `CpuSerialBackend` or the conditional
   single-device `CudaBackend`. M04 uses private per-operation RAII buffers.
   M05 adds an optimized variant with optional reuse. CPU threading is planned.
-- Multi-GPU execution composes workers and per-device backends. Scheduling
-  must leave the numerical method unchanged. `ResultComparator` checks the CPU
-  reference before the runner records a comparison in `BenchmarkReport`.
+- [M06](milestones.md#m06-multi-gpu-execution) will assign whole images to
+  independent per-device workers and preserve input order.
 
 ## Record to complete for each numerical method
 
@@ -574,6 +637,10 @@ sm_75. The refactored host code still awaits execution on a physical GPU.
 | Validation | Hand-checked inputs and expected values, test IDs, tolerances, hardware and observed results |
 
 Track source review, implementation and validation independently.
-M08 covers CPU threading and dynamic scheduling under FR09 and FR11.
+M08A covers CPU threading and dynamic scheduling under FR09 and FR11.
+[M08B](milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling)
+will compare the current [tile mapping](../include/stegano/execution/traversal.hpp)
+with alternative assignments for [histogram and RS](../src/compute/cuda/kernels/optimized.cuh).
+Keep the statistical definitions and serial reference fixed across policies.
 Additional formats, local maps, DCT and intra-image multi-GPU decomposition
 remain separate extensions under FR10 and FR12.

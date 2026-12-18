@@ -34,7 +34,7 @@ void bound(std::uint64_t value, std::uint64_t max, const char* field) {
 bool shared_fits(Launch& p, const DeviceLimits& d, std::uint64_t threads, bool fixed) {
     const auto& t = p.tuning;
     std::uint64_t slots{};
-    if (t.aggregation == Aggregation::block || t.aggregation == Aggregation::partial) {
+    if (t.shared_histogram()) {
         slots = checked_product(256ULL + t.padding, t.replicas, "shared histogram slots");
     } else if (t.reduction == Reduction::shared) {
         slots = checked_product(threads, p.kernel == Kernel::rs ? 12 : 5, "reduction slots");
@@ -167,8 +167,7 @@ void resolve_tuning(Launch& p, const ExecutionConfig& config, const DeviceLimits
     if ((kernel == Kernel::rs || kernel == Kernel::fidelity) && t.reduction == Reduction::none) {
         t.reduction = Reduction::shuffle;
     }
-    if ((t.aggregation == Aggregation::warp || t.reduction == Reduction::shuffle) &&
-        (device.warp_size != 32 || t.subgroup < 2 || t.subgroup > 32 || (t.subgroup & (t.subgroup - 1)))) {
+    if (t.uses_subgroups() && (device.warp_size != 32 || !t.valid_subgroup())) {
         throw std::invalid_argument("warp operations require 32 lanes and power-of-two subgroups");
     }
     if (!t.elements || !t.replicas || (t.tile_width == 0) != (t.tile_height == 0) ||

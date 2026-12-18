@@ -1,0 +1,249 @@
+#include "stegano/io/report_writer.hpp"
+#include "stegano/io/fixture_files.hpp"
+#include "report_format.hpp"
+
+#include <array>
+
+namespace stegano::io {
+namespace {
+
+using detail::JsonObject;
+using namespace execution;
+
+auto axes(Shape s) { return std::array{s.x, s.y, s.z}; }
+
+void device_json(JsonObject& out, const DeviceRun& d) {
+    out.field("ordinal", d.ordinal);
+    out.field("visible_devices", d.visible_devices);
+    out.field("model", d.model);
+    out.field("uuid", d.uuid);
+    out.field("compute_capability", std::to_string(d.major) + "." + std::to_string(d.minor));
+    out.field("sm_count", d.sm_count);
+    out.field("warp_size", d.limits.warp_size);
+    out.field("driver_api_version", d.driver);
+    out.field("runtime_version", d.runtime);
+    out.field("toolkit_version", d.toolkit);
+    out.numbers("max_block_dim", axes(d.limits.block));
+    out.numbers("max_grid_dim", axes(d.limits.grid));
+    out.field("max_threads_per_block", d.limits.threads_per_block);
+    out.field("max_threads_per_sm", d.limits.threads_per_sm);
+    out.field("copy_engines", d.limits.copy_engines);
+    out.field("shared_bytes_per_block", d.limits.shared_bytes);
+    out.field("optin_shared_bytes_per_block", d.limits.optin_shared_bytes);
+    out.field("total_bytes", d.total_memory);
+    out.field("free_bytes_before_allocation", d.free_memory);
+    out.field("allocation_bytes", d.allocation_bytes);
+}
+
+void tuning_json(JsonObject& out, const Launch& p) {
+    const auto& t = p.tuning;
+    out.field("instances", p.instances);
+    out.field("traversal", t.tile_width ? "tiled" : "stride");
+    if (t.tile_width) {
+        out.field("tile_width", t.tile_width);
+        out.field("tile_height", t.tile_height);
+        out.field("tile_area", std::uint64_t{t.tile_width} * t.tile_height);
+    } else {
+        out.field("elements_per_thread", t.elements);
+    }
+    out.field("aggregation", name(t.aggregation));
+    out.field("reduction", name(t.reduction));
+    out.field("required_shared_bytes", p.required_bytes);
+    out.field("partial_bytes", p.partial_bytes);
+    if (p.kernel == Kernel::histogram) {
+        out.field("memory_strategy", t.shared_histogram() ? "shared" : "global");
+        if (t.shared_histogram()) {
+            out.field("partial_histograms", t.replicas);
+            out.field("padding", t.padding);
+        }
+    }
+    if (t.uses_subgroups()) out.field("subgroup_size", t.subgroup);
+}
+
+void launch_json(JsonObject& out, const Launch& p, bool optimized) {
+    const auto work = work_distribution(p);
+    out.field("kernel", name(p.kernel));
+    out.field("status", p.work_items ? "completed" : "no_work");
+    out.field("geometry", p.spatial ? "2d" : "1d");
+    out.field("grid_mode", name(p.mode));
+    out.field("automatic_block", p.automatic_block);
+    out.field("block_reduced_for_limits", p.reduced_block);
+    out.field("limited_grid", p.limited_grid);
+    out.field("columns", p.columns);
+    out.field("rows", p.rows);
+    out.field("work_items", p.work_items);
+    out.numbers("block_dim", axes(p.block));
+    if (p.work_items) out.numbers("grid_dim", axes(p.grid));
+    else out.null("grid_dim");
+
+    out.field("threads_per_block", p.threads_per_block);
+    out.field("blocks", p.blocks);
+    out.field("launched_threads", p.threads);
+    out.field("threads_with_work", work.threads_with_work);
+    out.field("max_items_per_thread", work.max_items_per_thread);
+    out.field("thread_efficiency", work.thread_efficiency);
+    out.field("load_balance_efficiency", work.load_balance_efficiency);
+    out.field("warps_per_block", p.warps_per_block);
+    out.field("launched_warps", p.warps);
+
+    // Empty RS domains still have kernel limits, but no launch or occupancy.
+    const auto if_launched = [&](const char* key, auto value) {
+        if (p.work_items) out.field(key, value);
+        else out.null(key);
+    };
+    if_launched("logical_lane_utilization", p.lane_fill);
+    out.field("kernel_max_threads", p.limits.threads_per_block);
+    out.field("registers_per_thread", p.limits.registers_per_thread);
+    out.field("static_shared_bytes", p.limits.static_shared_bytes);
+    out.field("max_dynamic_shared_bytes", p.limits.max_dynamic_bytes);
+    out.field("dynamic_shared_bytes", p.dynamic_bytes);
+    out.field("max_resident_warps_per_sm", p.max_warps_per_sm);
+    if_launched("theoretical_active_blocks_per_sm", p.active_blocks_per_sm);
+    if_launched("theoretical_active_warps_per_sm", p.active_warps_per_sm);
+    if_launched("theoretical_occupancy", p.theoretical_occupancy);
+    if (optimized) tuning_json(out, p);
+    out.null("achieved_occupancy");
+    out.field("achieved_occupancy_status", p.work_items ? "not_profiled" : "no_work");
+}
+
+void times_json(JsonObject& out, const char* key, const WallTimes& times) {
+    if (times.samples.empty()) {
+        out.null(key);
+        return;
+    }
+    out.object(key, [&](JsonObject& series) {
+        series.field("median", times.median);
+        series.field("iqr", times.iqr);
+        series.numbers("samples", times.samples);
+    });
+}
+
+void performance_json(JsonObject& out, const Performance& p) {
+    const bool gpu = !p.cuda.samples.empty();
+    out.field("scope", "compute_wall");
+    out.field("warmup", p.warmup);
+    out.field("repetitions", p.repetitions);
+    out.field("gpu_count", gpu ? 1 : 0);
+    times_json(out, "cpu_ms", p.cpu);
+    times_json(out, "cuda_ms", p.cuda);
+    out.field("speedup", p.speedup);
+    out.field("speedup_status", !gpu ? "reference" : p.speedup ? "ok" : "timer_resolution");
+    // Strong scaling needs a one-GPU baseline and p distinct GPUs.
+    out.null("parallel_efficiency");
+    out.field("parallel_efficiency_status", gpu ? "single_gpu" : "cpu_reference");
+}
+
+void workload_json(JsonObject& out, const ExecutionReport& r) {
+    out.field("width", r.input.width());
+    out.field("height", r.input.height());
+    out.field("pixels", r.input.pixels().size());
+    out.field("raster_id", FixtureFiles::hex_id(domain::raster_id(r.input)));
+    if (r.experiment_id) out.field("experiment_id", FixtureFiles::hex_id(*r.experiment_id));
+    if (r.requested.count("--synthetic")) {
+        out.field("generator", "matrix.v1");
+        if (r.requested.at("--synthetic") == "constant" && !r.requested.count("--intensity")) {
+            out.field("default_intensity", 0);
+        }
+    }
+}
+
+void device_policy(JsonObject& out, const DeviceRun& d, bool optimized, std::string_view command) {
+    const auto& m = d.memory;
+    if (optimized) {
+        out.field("policy", "optimized.v1");
+        out.field("aggregation", "per-kernel");
+        out.field("chunks", d.chunks);
+        if (m.chunk_rows) out.field("chunk_rows_limit", m.chunk_rows);
+        else out.null("chunk_rows_limit");
+        out.field("reused_slots", d.reused_slots);
+        out.field("reserved_device_bytes", d.reserved_bytes);
+        out.field("pinned_staging_bytes", d.staging_bytes);
+        out.field("overlap_requested", m.overlap);
+        out.null("overlap_observed");
+    } else {
+        out.field("policy", "naive.v1");
+        out.field("aggregation", command == "generate" ? "none" : "global-atomics");
+    }
+    out.field("transfer", m.asynchronous ? "asynchronous" : "synchronous");
+    out.field("host_memory", m.pinned ? "pinned" : "pageable");
+    out.field("streams", m.streams);
+    out.field("buffer_reuse", m.reuse);
+
+    // These are diagnostics for the final invocation only. The paired
+    // wall-time samples for speedup live in the separate performance object.
+    out.object("timing_ms", [&](JsonObject& times) {
+        times.field("compute_path_wall", d.timings.compute_path_ms);
+        times.field("allocation_wall", d.timings.allocation_ms);
+        times.field("h2d_event_sum", d.timings.upload_ms);
+        times.field("kernel_event_sum", d.timings.kernels_ms);
+        times.field("d2h_event_sum", d.timings.download_ms);
+    });
+}
+
+void effective_json(JsonObject& out, const ExecutionReport& r) {
+    out.field("backend", r.backend);
+    const bool optimized = r.backend == "cuda-optimized";
+    if (r.device) {
+        out.object("device", [&](JsonObject& device) { device_json(device, *r.device); });
+        device_policy(out, *r.device, optimized, r.command);
+    } else {
+        out.null("device");
+    }
+    out.objects("kernels", r.device ? r.device->launches.size() : 0, [&](JsonObject& kernel, std::size_t i) {
+        launch_json(kernel, r.device->launches[i], optimized);
+    });
+}
+
+} // namespace
+
+std::string ReportWriter::render(const ExecutionReport& r) {
+    return detail::json_report([&](JsonObject& out) {
+        out.field("schema", "steganocuda.execution.v1");
+        out.field("command", r.command);
+        out.field("status", r.outcome);
+        out.object("requested", [&](JsonObject& requested) {
+            for (const auto& option : r.requested) requested.field(option.first, option.second);
+        });
+        out.object("workload", [&](JsonObject& workload) { workload_json(workload, r); });
+        out.object("comparison", [&](JsonObject& comparison) {
+            comparison.field("reference", "cpu-serial");
+            comparison.field("status", r.device ? "passed" : "reference");
+        });
+        out.object("effective", [&](JsonObject& effective) { effective_json(effective, r); });
+        if (r.performance) {
+            out.object("performance", [&](JsonObject& perf) { performance_json(perf, *r.performance); });
+        } else {
+            out.null("performance");
+        }
+    });
+}
+
+std::string ReportWriter::performance_text(const execution::Performance& p, const execution::DeviceRun* device) {
+    auto out = detail::report_stream();
+    out << "Compute wall time (ms)  warmup=" << p.warmup << "  repetitions=" << p.repetitions
+        << "\nCPU median=" << p.cpu.median.value() << "  IQR=" << p.cpu.iqr.value();
+    if (!device) {
+        out << "\nSpeedup and parallel efficiency unavailable (serial reference only)\n";
+        return out.str();
+    }
+    out << "\nCUDA median=" << p.cuda.median.value() << "  IQR=" << p.cuda.iqr.value()
+        << "\nSpeedup (CPU / CUDA)=";
+    if (p.speedup) out << *p.speedup << "x";
+    else out << "unavailable (timer resolution)";
+    out << "\nParallel efficiency unavailable (one GPU)\n";
+    for (const auto& k : device->launches) {
+        out << execution::name(k.kernel) << " thread efficiency=";
+        if (k.threads) {
+            const auto work = execution::work_distribution(k);
+            out << 100.0 * *work.thread_efficiency
+                << "% (" << work.threads_with_work << "/" << k.threads << " assigned work)"
+                << "  load balance efficiency=" << 100.0 * *work.load_balance_efficiency
+                << "%  max items/thread=" << work.max_items_per_thread << '\n';
+        } else {
+            out << "unavailable (no work)\n";
+        }
+    }
+    return out.str();
+}
+
+} // namespace stegano::io

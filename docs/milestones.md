@@ -16,9 +16,11 @@ validated implementation are separate kinds of evidence.
 | M03 · FR02 | Controlled experiments and fidelity | [Twelve CPU tests and verified Colab export](algorithm_traceability.md#m03-colab-validation) |
 | [M04](#m04-naive-cuda) · FR05 | One physical GPU | [15 CPU and two CUDA tests passed on Colab](algorithm_traceability.md#m04-colab-validation) |
 | [M05](#m05-optimized-cuda) · FR06 | Optimized kernels and transfers | [16 CPU and three CUDA tests passed on Colab](algorithm_traceability.md#m05-colab-validation) with agreement across all three backends. |
+| [Performance](#single-input-measurements-after-m05) · FR08 subset | Single-input timing and work distribution | [17 CPU and three CUDA tests passed on Colab](algorithm_traceability.md#performance-colab-validation) with paired speedups verified for both CUDA backends. |
 | [M06](#m06-multi-gpu-execution) · FR07 | Static distribution of independent images | Complete, unique, ordered jobs and physical device evidence |
 | [M07](#m07-benchmarking) · FR08 | Controlled parameter sweeps | Reproducible, bounded comparisons with raw observations and export |
-| [M08](#m08-cpu-threading-and-scheduling) · FR09 and FR11 | Threaded CPU and dynamic scheduling | Equivalent results, measured worker loads and stable ordering |
+| [M08A](#m08a-cpu-threading-and-scheduling) · FR09 and FR11 | CPU threading and scheduling | Equivalent results, measured worker loads and stable ordering |
+| [M08B](#m08b-gpu-workload-distribution-and-dynamic-scheduling) · Paper focus | Static and dynamic tile assignment on one GPU | Exact coverage, measured assignments and controlled performance comparisons |
 | [M09](#m09-final-integration) | CLI, notebook and documentation | Full regression matrix, replayable artifacts and explicit gaps |
 
 Retain the existing scientific methods and all M00–M03 regression checks.
@@ -166,9 +168,23 @@ The following criteria apply to a single physical GPU.
 The default 37 × 11 validation case uses a 2D block of 8 × 4 and two
 elements per thread. Expect a 3 × 3 histogram grid, 4,112 shared bytes per
 block, 18,432 bytes of dense partials, a 256-bin merge and a 1 × 3 RS grid
-with default device limits. **M06 requires separate authorization.**
+with default device limits.
+
+### Single-input measurements after M05
+
+The [performance extension](experiments.md#current-single-input-measurements)
+adds a seventeenth CPU test, `execution.performance`. On 17 December 2026
+the [Performance snapshot](algorithm_traceability.md#performance-colab-validation)
+passed all 17 CPU and three CUDA tests on one Tesla T4. Both CUDA backends
+agreed with the serial reference. The 37 × 11 case confirmed the timing
+arithmetic and recorded slowdowns. Full parameter sweeps follow in M07.
 
 ## M06 multi-GPU execution
+
+**Planned.** [Lecture 10–11, slide 37](../References/Lectures%20Slides/Lecture%2010-11.pdf#page=37)
+requires multi-GPU code even when Colab exposes only one GPU. M06 distributes
+whole images across devices. Scheduling tiles within one GPU is a separate
+experiment.
 
 - Select an explicit list of device IDs or a device count. Resolve a count
   deterministically in visible ordinal order, verifying distinct physical
@@ -187,7 +203,22 @@ with default device limits. **M06 requires separate authorization.**
   If hardware is unavailable, retain the implementation and mark physical
   validation unavailable. Never substitute repeated runs on a single GPU.
 
+### Validation by available hardware
+
+| Environment | Evidence to collect |
+| --- | --- |
+| CPU only | Test partitioning, coverage, ordering and error propagation with synthetic device descriptions. |
+| CUDA toolkit | Build the multi-device path and its integration tests. |
+| One GPU | Compare one-worker batch results with serial CPU. Verify that requesting two devices fails explicitly. |
+| At least two distinct GPUs | Compare each result with CPU and one GPU, check actual assignments and record wall time for the full batch. |
+
+Track implementation and hardware validation separately. Missing hardware
+leaves physical validation pending without blocking M07 on available devices.
+
 ## M07 benchmarking
+
+Reserve case fields for the [M08B scheduling study](experiments.md#m08b-scheduling-study).
+Keep unsupported cases explicit until the corresponding kernels exist.
 
 - Accept versioned configuration files, explicit cases and Cartesian products.
   Sweep independent block counts, thread or warp requests, block and grid
@@ -209,15 +240,34 @@ with default device limits. **M06 requires separate authorization.**
   JSON and CSV plus plots. Preserve raw configuration, hardware, comparison,
   allocation, H2D, kernel, D2H and host timings. Exclude unverified comparisons.
 
-## M08 CPU threading and scheduling
+## M08A CPU threading and scheduling
 
 - Retain the serial reference. Vary worker counts including one, chunk size
   in declared units, static and dynamic scheduling and thread-local
   aggregation. Check exact coverage and race-free merging on uneven workloads.
-- Compare static GPU assignment with bounded dynamic queues, chunking and
+- Compare static CPU assignment with bounded dynamic queues, chunking and
   load balancing on mixed image sizes. Preserve job IDs, stable outputs and
   error isolation. Record actual assignments, per-worker time, idle time
   when observable, peak memory and total makespan.
+
+## M08B GPU workload distribution and dynamic scheduling
+
+**Planned research priority.** M06 assigns images to devices. M08B assigns
+tiles of one image to CUDA blocks on one device. Start with histogram and RS.
+
+| Stage | Scope | Acceptance evidence |
+| --- | --- | --- |
+| M08B.1 | Task decomposition and workloads | Define tile IDs, clipped edges and heterogeneous inputs. Cover every pixel or complete horizontal RS group exactly once. Preserve excluded pixels. |
+| M08B.2 | Static scheduling | Compare contiguous ranges and cyclic assignment against one block per tile. Check uneven partitions and more blocks than tasks. |
+| M08B.3 | Dynamic scheduling | Persistent blocks claim chunks through a global atomic counter. Test reset between calls, partial final chunks, empty domains and uniform exit at block barriers. |
+| M08B.4 | Instrumentation and load balancing | Record actual assignments per block in diagnostic runs. Check duplicates, omissions, idle blocks and total work. |
+| M08B.5 | Granularity | Vary tile dimensions and tiles per claim independently. Include irregular edges and chunks larger than the queue. |
+| M08B.6 | Contention and overhead | Separate histogram updates from queue claims. Compare homogeneous and heterogeneous inputs with matched static controls. |
+| M08B.7 | Paper results | Export raw JSON/CSV, reproducible figures and dispersion. Explain slowdowns, missing observations and hardware limits. |
+
+Require agreement with serial CPU and the existing CUDA reference before
+including a case in the [study](experiments.md#m08b-scheduling-study).
+Report host coverage tests separately from physical CUDA execution.
 
 ## M09 final integration
 
