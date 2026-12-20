@@ -110,7 +110,10 @@ private:
 // Shared between individual reports and the ordered batch records.
 void analysis_json(JsonObject& out, const domain::AnalysisResult& result, std::string_view source);
 void effective_json(JsonObject& out, std::string_view backend, const execution::DeviceRun* run,
-                    std::string_view command);
+                    std::string_view command, const execution::CpuRun* cpu = nullptr);
+void cpu_policy(JsonObject& out, const execution::CpuConfig& config);
+void cpu_workers(JsonObject& out, const std::vector<execution::CpuWorker>& workers);
+void cpu_stage(JsonObject& out, const execution::CpuStage& stage);
 
 template<class Write>
 std::string json_report(Write write) {

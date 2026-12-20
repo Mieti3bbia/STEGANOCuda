@@ -4,6 +4,8 @@
 
 namespace stegano::compute {
 
+std::unique_ptr<IComputeBackend> make_threaded_backend(execution::CpuConfig config);
+
 #ifdef STEGANO_CUDA
 std::unique_ptr<IComputeBackend> make_cuda_backend(const execution::ExecutionConfig& config);
 #else
@@ -21,6 +23,7 @@ std::unique_ptr<IComputeBackend> make_backend(const execution::ExecutionConfig& 
     if (config.backend == "cpu" || config.backend == "cpu-serial") {
         return std::make_unique<CpuSerialBackend>();
     }
+    if (config.backend == "cpu-threaded") return make_threaded_backend(config.cpu);
     if (config.backend == "cuda-naive" || config.backend == "cuda-optimized") {
 #ifdef STEGANO_CUDA
         return make_cuda_backend(config);

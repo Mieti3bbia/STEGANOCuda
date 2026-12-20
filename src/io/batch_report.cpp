@@ -23,7 +23,13 @@ void worker_json(JsonObject& out, const execution::WorkerPlan& plan, const appli
         out.field("pci_bus_id", plan.device->pci_bus_id);
     } else out.null("device");
     out.object("settings", [&](JsonObject& opts) { settings(opts, plan.settings); });
-    out.numbers("planned_ids", plan.jobs);
+    if (plan.config.backend == "cpu-threaded") {
+        out.numbers("claimed_ids", worker.claimed);
+        out.field("pixels", worker.pixels);
+        out.field("capacity_wait_ms", worker.capacity_wait_ms);
+    }
+    if (plan.config.backend == "cpu-threaded" && plan.config.cpu.dynamic) out.null("planned_ids");
+    else out.numbers("planned_ids", plan.jobs);
     out.numbers("completed_ids", worker.completed);
     out.field("wall_ms", worker.wall_ms);
     if (worker.error.empty()) out.null("error");
@@ -40,7 +46,7 @@ void worker_json(JsonObject& out, const execution::WorkerPlan& plan, const appli
 }
 
 void job_json(JsonObject& out, std::size_t id, const ImageJob& input, const application::JobResult& job,
-              const execution::WorkerPlan& worker, bool pending) {
+              const execution::WorkerPlan& worker, application::BatchComparison comparison) {
     out.field("id", id);
     out.field("source", input.source);
     out.field("worker", job.worker);
@@ -55,7 +61,11 @@ void job_json(JsonObject& out, std::size_t id, const ImageJob& input, const appl
     else out.null("raster_id");
     if (job.analysis) {
         out.null("error");
-        out.field("comparison", !worker.device ? "reference" : pending ? "pending" : "passed");
+        const bool threaded = worker.config.backend == "cpu-threaded";
+        const bool paired = comparison == application::BatchComparison::paired;
+        const bool pending = comparison == application::BatchComparison::pending;
+        out.field("comparison", !worker.device && !(threaded && (paired || pending)) ? "reference" :
+                                pending ? "pending" : "passed");
         out.object("analysis", [&](JsonObject& record) {
             detail::analysis_json(record, *job.analysis, input.source);
         });
@@ -79,6 +89,10 @@ std::string ReportWriter::batch(const BatchPlan& plan, const std::vector<ImageJo
         out << "Batch " << status << "  " << first.config.backend << "  " << plan.schedule
             << "  images=" << result.succeeded << '/' << jobs.size() << "  GPUs=" << gpu_count
             << "  wall_ms=" << result.wall_ms << '\n';
+        if (plan.threaded()) {
+            out << "CPU workers=" << plan.workers.size() << "  images/chunk="
+                << first.config.cpu.chunk_size << "  peak raster bytes=" << result.peak_raster_bytes << '\n';
+        }
         for (std::size_t i = 0; i < jobs.size(); ++i) {
             const auto& job = result.jobs[i];
             out << "Job " << i << "  worker=" << job.worker << "  " << job.status << "  ";
@@ -94,7 +108,11 @@ std::string ReportWriter::batch(const BatchPlan& plan, const std::vector<ImageJo
         out.field("schema", "steganocuda.batch.v1");
         out.field("status", status);
         out.field("backend", first.config.backend == "cpu" ? "cpu-serial" : first.config.backend);
-        out.field("schedule", plan.schedule);
+        if (plan.threaded()) {
+            detail::cpu_policy(out, first.config.cpu);
+            out.field("peak_raster_bytes", result.peak_raster_bytes);
+            out.object("cpu_stage", [&](JsonObject& stage) { detail::cpu_stage(stage, *result.cpu_stage); });
+        } else out.field("schedule", plan.schedule);
         out.field("image_count", jobs.size());
         out.field("succeeded", result.succeeded);
         out.field("failed", jobs.size() - result.succeeded);
@@ -110,7 +128,7 @@ std::string ReportWriter::batch(const BatchPlan& plan, const std::vector<ImageJo
             slowest = std::max(slowest, worker.wall_ms);
             total += worker.wall_ms;
         }
-        out.field("timing_scope", result.comparison == application::BatchComparison::in_worker ?
+        out.field("timing_scope", !plan.threaded() && result.comparison == application::BatchComparison::in_worker ?
             "dispatch_through_join_including_io_and_validation" : "dispatch_through_join_including_io");
         out.field("wall_ms", result.wall_ms);
         out.field("slowest_worker_ms", slowest);
@@ -122,7 +140,7 @@ std::string ReportWriter::batch(const BatchPlan& plan, const std::vector<ImageJo
         });
         out.objects("jobs", result.jobs.size(), [&](JsonObject& job, std::size_t i) {
             job_json(job, i, jobs[i], result.jobs[i], plan.workers[result.jobs[i].worker],
-                     result.comparison == application::BatchComparison::pending);
+                     result.comparison);
         });
     });
 }

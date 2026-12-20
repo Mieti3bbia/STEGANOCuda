@@ -1,6 +1,7 @@
 #pragma once
 
 #include "stegano/execution/traversal.hpp"
+#include "stegano/execution/cpu_schedule.hpp"
 
 #include <array>
 #include <cstdint>
@@ -86,6 +87,7 @@ struct ExecutionConfig {
     std::array<KernelConfig, 5> overrides{};
     std::array<Optimization, 5> tuning{};
     MemoryConfig memory;
+    CpuConfig cpu;
 };
 
 ExecutionConfig parse_config(const Options& options, Operation operation);

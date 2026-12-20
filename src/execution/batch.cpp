@@ -183,6 +183,27 @@ BatchPlan plan_batch(Options flags, std::size_t image_count, const std::vector<D
     plan.image_count = image_count;
     plan.batch_size = static_cast<std::size_t>(unsigned_value(pop(flags, "--batch-size", "8"),
                                                              "--batch-size", SIZE_MAX));
+    if (flags.count("--backend") && flags.at("--backend") == "cpu-threaded") {
+        // Within a batch a chunk counts whole images. Keep the existing
+        // capacity limit independent from the number of images in a claim.
+        if (flags.count("--schedule") && flags.at("--schedule") == "contiguous")
+            flags["--schedule"] = "static";
+        flags.emplace("--chunk-size", "1");
+        const auto config = parse_config(flags, Operation::analyze);
+        const auto& cpu = config.cpu;
+        plan.schedule = cpu.schedule();
+        plan.workers.resize(cpu.threads);
+        for (std::size_t w = 0; w < plan.workers.size(); ++w) {
+            auto& worker = plan.workers[w];
+            worker.config = config;
+            worker.settings = flags;
+            if (cpu.dynamic) continue; // Ownership is known only after a claim.
+            const auto [first, end] = cpu.range(image_count, w);
+            worker.jobs.resize(end - first);
+            std::iota(worker.jobs.begin(), worker.jobs.end(), first);
+        }
+        return plan;
+    }
     plan.schedule = pop(flags, "--schedule", "contiguous");
     if (plan.schedule == "static") plan.schedule = "contiguous";
     const auto quotas = pop(flags, "--images-per-device");

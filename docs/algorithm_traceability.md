@@ -611,6 +611,68 @@ Compute Sanitizer and Nsight Compute were disabled. Achieved occupancy was
 unmeasured. The single GPU leaves `parallel_efficiency` null with status
 `single_gpu`. See the subsequent [M07 benchmarks](#m07-benchmark-validation) for sweeps.
 
+## M08A CPU validation
+
+The [scheduler](../src/execution/cpu_schedule.cpp) uses contiguous static
+partitions or an atomic next-chunk index. The [threaded backend](../src/compute/cpu/cpu_threaded_backend.cpp)
+shares the per-group RS arithmetic with the serial backend and uses a separate
+group traversal. The [batch executor](../src/application/batch_executor.cpp)
+assigns whole images and writes results by original ID.
+
+Windows Release and Debug builds passed all 22 CPU tests. Debug enabled
+AddressSanitizer and UndefinedBehaviorSanitizer. The CPU sweep in section 12
+also passed locally for all 16 cases, including 160 measured repetitions.
+The two M08A tests cover the following checks.
+
+- [execution.cpu_threaded](../tests/unit/cpu_threaded.cpp) checks exact
+  coverage with atomic visit counters, clipped chunks, empty domains,
+  worker exceptions, serial agreement, mixed-size batches and known scaling ratios.
+- [cli.cpu_threaded](../tests/integration/cpu_threaded.py) checks public CLI
+  settings, input errors, stable order, all four benchmark operations,
+  deduplication and speedup and efficiency recomputed from CSV samples.
+
+### M08A Colab validation
+
+The [Colab run](colab_workflow.md#validate-m08a-on-colab)
+`20261220T154733Z_2be65b9dfc03_mbg9sg6j` on 20 December 2026 used GCC 13.3.0
+in Release mode. The virtual machine reported two logical CPUs on one core.
+The driver detected a Tesla T4. With `MODE = "cpu"` the build had CUDA disabled.
+Historical GPU measurements below apply to their original snapshots.
+
+| Archive | SHA-256 |
+| --- | --- |
+| M08A source | `2be65b9dfc03060b8537c96e9b35151e93a9ac549f14a43201c191d25cdaed92` |
+| Colab diagnostics | `387886bb67b4929eee5d9273db571381809e22a4e1d72d22a5c47bbf645763ad` |
+
+All 22 CPU tests passed without skips. The [CPU sweep](../benchmarks/configs/cpu-threaded.json)
+in `m08a-cpu-threaded-f0cb0b8f` covered 16 cases with one warm-up and ten
+measured repetitions each. The 160 CSV samples reproduced the JSON medians,
+quartiles, IQRs, speedups and efficiencies. Each batch sample assigned IDs
+0–6 exactly once. A local serial replay matched all eight single-image
+analyses and all 56 batch analyses and raster IDs.
+
+The table shows the two-worker cases. The single image was 1025 × 513.
+Each batch contained seven 257 × 129 images. Chunk sizes count pixels for
+the histogram, complete four-pixel groups for RS and whole images for batches.
+The image timings cover in-memory analysis and the batch timings cover the pipeline.
+
+| Workload | Schedule | Chunk | Median ms | IQR ms | Serial / target | S(2) | E(2) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| image | static | 256 | 3.093 | 0.092 | 1.170 | 1.287 | 64.33% |
+| image | static | 4096 | 3.210 | 0.289 | 1.088 | 1.204 | 60.18% |
+| image | dynamic | 256 | 3.184 | 0.174 | 1.081 | 1.238 | 61.89% |
+| image | dynamic | 4096 | 2.937 | 0.264 | 1.216 | 1.258 | 62.88% |
+| batch | static | 1 | 5.378 | 0.449 | 0.997 | 1.001 | 50.03% |
+| batch | static | 3 | 5.590 | 0.463 | 0.968 | 0.976 | 48.80% |
+| batch | dynamic | 1 | 5.482 | 0.193 | 0.970 | 0.983 | 49.15% |
+| batch | dynamic | 3 | 5.493 | 0.296 | 0.992 | 0.999 | 49.95% |
+
+For `image.8.1`, the serial median was 3.572 ms and the matched one-worker
+median was 3.694 ms. Only the latter enters S(2) and E(2) in the
+[CPU study](experiments.md#m08a-cpu-study). Serial batch medians ranged
+from 3.417 to 5.449 ms across cases on the same input. Use the paired
+baseline in each row and repeat the study before ranking schedules.
+
 ## M07 benchmark validation
 
 [UC-05 and FR08](milestones.md#m07-benchmarking) reuse the ordinary workload
@@ -742,9 +804,9 @@ remains unmeasured. Compute Sanitizer was not requested.
   completed host results such as `RawAnalysis` with `Histogram256` and `RsCounts`.
   `StatisticsInterpreter` produces an `AnalysisResult` with validity information.
   Keep the same host interpretation across future backends.
-- The `make_backend` factory selects `CpuSerialBackend` or the conditional
+- The `make_backend` factory selects `CpuSerialBackend`, `CpuThreadedBackend` or the conditional
   single-device `CudaBackend`. M04 uses private per-operation RAII buffers.
-  M05 adds an optimized variant with optional reuse. CPU threading is planned.
+  M05 adds an optimized variant with optional reuse. M08A adds CPU threading.
 - [M06](milestones.md#m06-multi-gpu-execution) assigns whole images to
   independent per-device workers and preserves input order.
 

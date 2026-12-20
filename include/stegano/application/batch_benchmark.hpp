@@ -8,11 +8,16 @@ namespace stegano::application {
 struct WorkerSample {
     double wall_ms{};
     execution::Timings intervals;
+    double capacity_wait_ms{};
+    std::uint64_t pixels{};
+    std::vector<std::size_t> claimed;
 };
 
 struct BatchSample {
     double cpu_ms{}, pipeline_ms{}, dispatch_ms{};
     std::optional<double> one_gpu_ms;
+    std::optional<double> one_worker_ms;
+    std::size_t peak_raster_bytes{};
     std::vector<WorkerSample> workers;
 };
 

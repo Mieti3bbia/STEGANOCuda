@@ -7,10 +7,11 @@ from contextlib import ExitStack
 from html import escape
 
 INTERVALS = ("allocation_ms", "h2d_ms", "kernel_ms", "d2h_ms", "compute_path_ms")
-TIMINGS = ("wall_ms", "cpu_ms", "one_gpu_ms", "dispatch_ms", *INTERVALS)
+TIMINGS = ("wall_ms", "cpu_ms", "one_gpu_ms", "one_worker_ms", "dispatch_ms", *INTERVALS)
 IDENTITY = ("run_id", "id", "algorithm", "backend", "scope")
 METRICS = ("images", "pixels", "gpu_count", "speedup", "speedup_status", "images_per_s", "pixels_per_s",
-           "throughput_status", "strong_scaling_speedup", "parallel_efficiency", "scaling_status")
+           "throughput_status", "strong_scaling_speedup", "parallel_efficiency", "scaling_status",
+           "cpu_threads", "chunk_size", "peak_work_bytes", "peak_raster_bytes")
 LAUNCH = ("kernel", "status", "instances", "geometry", "block_dim", "grid_dim", "blocks", "threads_per_block",
           "launched_threads", "work_items", "threads_with_work", "thread_efficiency",
           "load_balance_efficiency", "theoretical_occupancy", "traversal", "elements_per_thread",
@@ -44,7 +45,8 @@ class Archive(ExitStack):
                 "synthetic", "width", "height", "seed", "batch-size", "schedule", "streams",
                 "warmup", "repetitions", "preparation_ms", "setup_ms", *METRICS,
                 *(f"{t}_{s}" for t in TIMINGS for s in ("median", "q1", "q3", "iqr"))])
-            self.samples = self.table("samples.csv", [*IDENTITY, "repetition", *TIMINGS, "workers"])
+            self.samples = self.table("samples.csv", [*IDENTITY, "repetition", *TIMINGS, "workers",
+                                                      "cpu_stages", "peak_raster_bytes"])
             self.kernels = self.table("kernels.csv", [*IDENTITY, "image_ids", "uuid", "sm_count", *LAUNCH])
             return self
         except Exception:
@@ -68,7 +70,8 @@ class Archive(ExitStack):
             return
         measurement = row["measurement"]
         for sample in measurement["samples"]:
-            self.samples.writerow({**basic, **sample, "workers": encoded(sample.get("workers", []))})
+            self.samples.writerow({**basic, **sample, "workers": encoded(sample.get("workers", [])),
+                                   "cpu_stages": encoded(sample.get("cpu_stages", []))})
         if "effective" in measurement:
             self.launches(basic, measurement["effective"], [0])
         else:
@@ -76,8 +79,12 @@ class Archive(ExitStack):
                 for transfer in worker["transfers"]:
                     self.launches(basic, transfer["effective"], transfer["image_ids"])
         label = f'{basic["id"]}  ·  {basic["backend"]}'
+        if basic["backend"] == "cpu-threaded":
+            label = (f'{basic["id"]}  ·  {summary["schedule"]}  ·  '
+                     f'p={summary["cpu_threads"]}  ·  chunk={summary["chunk_size"]}')
         key = basic["scope"], basic["algorithm"]
-        self.plots.setdefault(key, []).append((label, summary["wall_ms"], summary["speedup"]))
+        self.plots.setdefault(key, []).append((label, summary["wall_ms"], summary["speedup"],
+                                              summary["strong_scaling_speedup"], summary["parallel_efficiency"]))
 
     def launches(self, basic, effective, ids):
         device = effective["device"]
@@ -89,8 +96,8 @@ class Archive(ExitStack):
     def finish(self, footer):
         figures = []
         for (scope, method), points in self.plots.items():
-            for kind in ("time", "speedup"):
-                data = [p for p in points if kind == "time" or p[2] is not None]
+            for index, kind in enumerate(("time", "speedup", "scaling", "efficiency"), 1):
+                data = [(p[0], p[1], p[index] if index > 1 else p[2]) for p in points if p[index] is not None]
                 for offset in range(0, len(data), 24):
                     filename = f"{method}-{kind}-{1 + offset // 24}.svg"
                     chart = plot(scope, method, kind, data[offset:offset + 24])
@@ -103,9 +110,12 @@ class Archive(ExitStack):
 def plot(scope, method, kind, points):
     """Horizontal dot plot, one timing boundary and operation per page."""
     timing = kind == "time"
-    title = "Tempo mediano (ms)" if timing else "Speedup CPU / GPU (×)"
-    guide = ("Punto = mediana     Linea = intervallo Q1–Q3" if timing else
-             "Rapporto tra mediane     Linea tratteggiata a 1× = parità")
+    title, guide = {
+        "time": ("Tempo mediano (ms)", "Punto = mediana     Linea = intervallo Q1–Q3"),
+        "speedup": ("Speedup rispetto alla CPU seriale (×)", "Mediana seriale / mediana variante"),
+        "scaling": ("Speedup S(p) (×)", "T(1) / T(p) a carico fisso"),
+        "efficiency": ("Efficienza parallela E(p)", "S(p) / p     Linea tratteggiata a 1 = 100%"),
+    }[kind]
     boundary = "calcolo su dati in memoria" if scope == "compute_wall" else "pipeline batch"
     start = max(270, 36 + max(len(p[0]) for p in points) * 8)
     width, height = start + 620, 136 + 34 * len(points)

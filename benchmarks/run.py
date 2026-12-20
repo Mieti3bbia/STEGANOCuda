@@ -135,12 +135,82 @@ def require(valid, reason):
         raise CaseError("mismatch", reason)
 
 
+def check_cpu_stages(plan, measured, algorithm):
+    source = plan["inputs"][0]
+    pixels = source["width"] * source["height"]
+    groups = source["width"] // 4 * source["height"]
+    domains = {"analyze": [("histogram", "pixels", pixels), ("rs", "groups", groups)],
+               "generate": [("fixture", "pixels", pixels)], "verify": [("fidelity", "pixels", pixels)]}
+    stages = measured["effective"]["stages"]
+    expected = domains[algorithm]
+    require(len(stages) == len(expected), "missing CPU stage")
+    for stage, (name, unit, items) in zip(stages, expected):
+        require((stage["stage"], stage["unit"], stage["work_items"]) == (name, unit, items)
+                and stage["status"] == ("completed" if items else "no_work"), "wrong CPU domain")
+        check_cpu_workers(plan, stage, items)
+        owners = stage["chunk_owners"]
+        require(len(owners) == min(stage["chunks"], 4096)
+                and stage["trace_truncated"] == (len(owners) < stage["chunks"])
+                and all(0 <= w < plan["cpu_threads"] for w in owners), "invalid CPU assignment trace")
+        if not stage["trace_truncated"]:
+            require([owners.count(w["worker"]) for w in stage["workers"]] ==
+                    [w["chunks"] for w in stage["workers"]], "CPU trace and counts differ")
+    for sample in measured["samples"]:
+        require(len(sample["cpu_stages"]) == len(expected), "missing CPU stage sample")
+        for stage, (name, _, items) in zip(sample["cpu_stages"], expected):
+            require(stage["stage"] == name, "wrong CPU stage")
+            check_cpu_workers(plan, stage, items)
+
+
+def check_cpu_workers(plan, stage, items):
+    workers = stage["workers"]
+    p, size = plan["cpu_threads"], plan["chunk_size"]
+    chunks = (items + size - 1) // size
+    require([w["worker"] for w in workers] == list(range(p if items else 0))
+            and sum(w["work_items"] for w in workers) == items
+            and sum(w["chunks"] for w in workers) == chunks
+            and stage.get("chunks", chunks) == chunks, "incomplete CPU assignment")
+    for i, worker in enumerate(workers):
+        require(all(math.isfinite(worker[k]) and worker[k] >= 0 for k in ("wall_ms", "finish_gap_ms")),
+                "invalid CPU worker time")
+        if plan["schedule"] == "static":
+            first = (chunks // p) * i + min(i, chunks % p)
+            count = chunks // p + (i < chunks % p)
+            require(worker["chunks"] == count and worker["work_items"] ==
+                    min((first + count) * size, items) - min(first * size, items), "static range changed")
+
+
+def check_cpu_batch(plan, workers):
+    count = len(plan["inputs"])
+    owner = [None] * count
+    require(len(workers) == plan["cpu_threads"], "wrong number of batch workers")
+    for i, worker in enumerate(workers):
+        ids = worker["claimed_ids"]
+        assigned = plan["workers"][i]["ids"]
+        require(assigned is None if plan["schedule"] == "dynamic" else assigned == ids,
+                "CPU batch assignment changed")
+        for job in ids:
+            require(0 <= job < count and owner[job] is None, "invalid or duplicate batch job")
+            owner[job] = i
+        pixels = sum(plan["inputs"][j]["width"] * plan["inputs"][j]["height"] for j in ids)
+        require(worker["pixels"] == pixels and 0 <= worker["capacity_wait_ms"] <= worker["wall_ms"],
+                "invalid worker load or wait")
+    require(None not in owner and all(i % plan["chunk_size"] == 0 or w == owner[i-1]
+                                     for i, w in enumerate(owner)), "missing job or split batch chunk")
+
+
 def validate_result(req, plan, payload):
     """Check execution records before publishing samples or ratios."""
     result = payload["result"]
     batch = req["algorithm"] == "batch"
     cpu = req["backend"] in ("cpu", "cpu-serial")
+    threaded = req["backend"] == "cpu-threaded"
+    gpu = not (cpu or threaded)
     backend = "cpu-serial" if cpu else req["backend"]
+    if threaded:
+        effective = result if batch else payload["measurement"]["effective"]
+        require(all(effective[k] == plan[k] for k in ("cpu_threads", "chunk_size", "schedule")),
+                "CPU policy changed")
     if not batch:
         expected = dict(payload["reference"])
         actual = dict(result)
@@ -153,27 +223,36 @@ def validate_result(req, plan, payload):
         require(effective["backend"] == backend, "effective backend changed")
         source = plan["inputs"][0]
         require(source.get("raster_id", measured["raster_id"]) == measured["raster_id"], "raster changed")
-        if not cpu:
+        if threaded:
+            require(effective["device"] is None and not effective["kernels"], "unexpected CUDA activity")
+            check_cpu_stages(plan, measured, req["algorithm"])
+        if gpu:
             require(effective["device"]["uuid"] == plan["uuid"], "device identity changed")
             check_kernels(plan["shapes"][0]["effective"]["kernels"], effective["kernels"])
-        return 0 if cpu else 1
+        return int(gpu)
 
     workers = result["workers"]
     count = len(plan["inputs"])
-    n = 0 if cpu else len(workers)
+    n = len(workers) if gpu else 0
     require(workers and result["backend"] == backend and result["status"] == "ok" and result["succeeded"] == count
             and len(result["jobs"]) == count and len(workers) == len(plan["workers"])
             and result["gpu_count"] == n, "incomplete batch")
-    if not cpu:
+    if threaded:
+        check_cpu_batch(plan, workers)
+        check_cpu_workers(plan, result["cpu_stage"], count)
+        for sample in payload["measurement"]["samples"]:
+            check_cpu_batch(plan, sample["workers"])
+    if gpu:
         for field in ("uuid", "pci_bus_id"):
             require(len({w[field] for w in workers if w[field]}) == n, "ambiguous physical device identity")
     seen = []
     for index, (worker, desc) in enumerate(zip(workers, plan["workers"])):
-        require(worker["completed_ids"] == worker["planned_ids"] == desc["ids"]
-                and all(result["jobs"][i]["worker"] == index for i in desc["ids"])
+        actual = worker["claimed_ids"] if threaded else desc["ids"]
+        require(worker["planned_ids"] == desc["ids"] and worker["completed_ids"] == actual
+                and all(result["jobs"][i]["worker"] == index for i in actual)
                 and not worker["error"], "batch ownership changed")
         seen.extend(worker["completed_ids"])
-        if cpu:
+        if not gpu:
             continue
         require(worker["uuid"] == desc["uuid"] and worker["pci_bus_id"] == desc["pci_bus_id"],
                 "batch device identity changed")
@@ -238,15 +317,28 @@ def summarize(row, payload):
     wall, cpu = metrics["wall_ms"]["median"], metrics["cpu_ms"]["median"]
     images = len(plan["inputs"])
     pixels = sum(x["width"] * x["height"] for x in plan["inputs"])
-    verified_ratio = bool(n and wall and cpu)
+    threaded = req["backend"] == "cpu-threaded"
+    verified_ratio = bool((n or threaded) and wall and cpu)
     metrics.update(gpu_count=n, images=images, pixels=pixels,
                    speedup=cpu / wall if verified_ratio else None,
-                   speedup_status="ok" if verified_ratio else "reference" if not n else "timer_resolution",
+                   speedup_status="ok" if verified_ratio else "timer_resolution" if n or threaded else "reference",
                    images_per_s=images * 1000 / wall if wall else None,
                    pixels_per_s=pixels * 1000 / wall if wall else None,
                    throughput_status="ok" if wall else "timer_resolution",
                    strong_scaling_speedup=None, parallel_efficiency=None,
                    scaling_status="cpu_reference" if not n else "single_gpu" if n == 1 else "no_matched_baseline")
+    if threaded:
+        p = plan["cpu_threads"]
+        one = metrics["one_worker_ms"] = series(samples, "one_worker_ms")
+        metrics.update(cpu_threads=p, schedule=plan["schedule"], chunk_size=plan["chunk_size"],
+                       scaling_status="timer_resolution")
+        if wall and one["median"]:
+            speed = one["median"] / wall
+            metrics.update(strong_scaling_speedup=speed, parallel_efficiency=speed / p, scaling_status="ok")
+        if batch:
+            metrics["peak_raster_bytes"] = max(s["peak_raster_bytes"] for s in samples)
+        else:
+            metrics["peak_work_bytes"] = payload["measurement"]["effective"]["peak_work_bytes"]
     if n > 1 and payload["result"]["participating_gpu_count"] == n and all(
             s.get("one_gpu_ms") is not None for s in samples):
         one = metrics["one_gpu_ms"] = series(samples, "one_gpu_ms")
@@ -254,7 +346,7 @@ def summarize(row, payload):
             speed = one["median"] / wall
             metrics.update(strong_scaling_speedup=speed, parallel_efficiency=speed / n, scaling_status="ok")
     # Keep raw numerical outputs and effective records only after all checks.
-    row.update(status="passed", comparison="passed" if n else "reference", summary=metrics,
+    row.update(status="passed", comparison="passed" if n or threaded else "reference", summary=metrics,
                setup_ms=payload["setup_ms"], preparation_ms=payload["preparation_ms"],
                measurement=payload["measurement"], result=payload["result"])
 
@@ -275,12 +367,9 @@ def execute(config, binary, archive):
         row.update(started_utc=now(), comparison="unverified", summary=None,
                    method=METHODS.get(req["algorithm"]), reason=None)
         try:
-            # There is no substitute for an unimplemented policy. In particular
-            # never run the serial baseline under a threaded or dynamic label.
-            future = set(req) & {"cpu-threads", "chunk-size", "tile-schedule", "tiles-per-claim", "trace-assignments"}
-            if future or req["backend"] == "cpu-threaded" or req.get("schedule") == "dynamic":
-                option = sorted(future)[0] if future else req.get("schedule", req["backend"])
-                raise CaseError("unsupported", f"{option} requires M08 scheduling support")
+            future = set(req) & {"tile-schedule", "tiles-per-claim", "trace-assignments"}
+            if future:
+                raise CaseError("unsupported", f"{sorted(future)[0]} requires M08B scheduling support")
             row["plan"] = invoke(binary, req, "plan", config.limits["max-bytes"], deadline)
             key = row["plan_id"] = fingerprint(row, row["plan"])
             if key in resolved:

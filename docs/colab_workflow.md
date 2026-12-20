@@ -16,7 +16,7 @@ Use `git status --short --branch` and `git rev-parse HEAD` to identify a clean
 revision that is available on the selected remote branch. A local SHA cannot
 identify uncommitted changes. The [validated M03 snapshot](algorithm_traceability.md#m03-colab-validation)
 includes `generate` and `verify`. Select a revision containing those commands
-or use the matching source archive. For the current notebook follow the [M07 validation steps](#validate-m07-on-colab).
+or use the matching source archive. For the current notebook follow the [M08A validation steps](#validate-m08a-on-colab).
 The [planned Colab checks](#planned-colab-acceptance) describe future work.
 
 ## 2. Connect and configure
@@ -82,24 +82,28 @@ both `.pgm` fixtures as binary and the shell scripts with LF endings.
 Use a clean pinned checkout for measured comparisons. A dirty snapshot is
 suitable for local development and correctness checks.
 
-## Validate M07 on Colab
+## Validate M08A on Colab
 
 The current [project notebook](../notebooks/SteganoCUDA_Colab.ipynb) requires
-M07 sources. Use a matching Git revision or the M07 source archive. The
-prepared `build/SteganoCUDA-M07-Validate.ipynb` starts with an upload cell
-that checks the exact SHA-256 of `build/SteganoCUDA-M07-<sha256>.zip`.
+M08A sources. Use a matching Git revision or the M08A source archive. The
+prepared `build/SteganoCUDA-M08A-Validate.ipynb` starts with an upload cell
+that checks the exact SHA-256 of `build/SteganoCUDA-M08A-<sha256>.zip`.
 
-1. In Colab choose a GPU runtime if available. Upload the prepared notebook.
-   Run its first cell and select the source ZIP. Leave `MODE = "cuda"` for
-   the GPU check or select `"cpu"` before running section 01 for CPU only.
-2. Run the remaining cells in order. Section 10 expects 20 CPU tests including `cli.benchmark`.
+1. A CPU runtime suffices. Upload the prepared notebook, run the first cell
+   and select the source ZIP. Keep `MODE = "cpu"` or choose a GPU runtime
+   and set `MODE = "cuda"` before running section 01 for the CUDA regression checks.
+2. Run the remaining cells in order. Section 10 expects 22 CPU tests including
+   `cli.benchmark`, `execution.cpu_threaded` and `cli.cpu_threaded`.
    With one usable GPU expect four CUDA passes and one skip named
    `cuda.multi_gpu`. With two suitable physical devices expect five passes.
 3. Keep the default matrix settings in 11a. Section 11d checks seven
    images with seeds 42–48 and four live slots. Review CPU agreement and
    the per-worker ID lists. With two GPUs, round-robin yields [0,2,4,6]
    and [1,3,5]. The notebook uses the pair identified in the hardware test.
-4. Run section 12 with `RUN_SCALING = False`. The [T4 validation](algorithm_traceability.md#m07-colab-validation)
+4. Run section 12 with `RUN_SCALING = False`. This still runs the
+   [CPU study](experiments.md#m08a-cpu-study) with 16 cases, 160 measured
+   repetitions and a separate one-worker baseline for each two-worker case.
+   The separate M07 smoke test also runs. Its [T4 validation](algorithm_traceability.md#m07-colab-validation)
    recorded five measured cases and one equivalent request. CPU-only runs produce two
    measured references and four unavailable CUDA requests.
    For a larger experiment, set `RUN_SCALING = True` on a GPU and rerun
@@ -108,7 +112,9 @@ that checks the exact SHA-256 of `build/SteganoCUDA-M07-<sha256>.zip`.
    Four require two physical GPUs. Check the [budgets](../benchmarks/README.md).
 5. Download the section 13 archive. Inspect `export.json` and
    `m06-batch.json`. Check the run ID, source digest, `complete` and
-   `missing` before using any result. Open `report.json` in the folder named by
+   `missing` before using any result. For M08A check `cpu_threaded_validation`
+   is `passed` and open `cases.csv` in `cpu_threaded_folder`. In CPU mode,
+   `benchmark_validation` reads `cpu_only`. Open `report.json` in the folder named by
    `benchmark_folder` for the smoke test and by `scaling_folder` for the extended run.
    A null `scaling_folder` is expected with the default settings. Check `totals`
    and `omitted.count` in each report before plotting results.
@@ -129,16 +135,23 @@ build in a previous directory cannot satisfy the current run.
   Leave 07 alone. The updated section 10 also rebuilds missing targets for the
   current run before testing them.
 - If the runtime was reset, start the updated notebook from the upload cell
-  with the original M07 source ZIP. The archive downloaded by section 13
+  with the original M08A source ZIP. The archive downloaded by section 13
   contains diagnostics only.
 - If compilation or testing fails, inspect the first error before continuing
   to 11. Section 13 can export incomplete diagnostics for troubleshooting.
+
+## Validate M07 on Colab
+
+The [historical run](algorithm_traceability.md#m07-colab-validation) used the
+M07 ZIP and matching notebook with 20 CPU tests. In the current
+[M08A workflow](#validate-m08a-on-colab), section 12 retains the M07 smoke
+test and optional CUDA sweep in their own output folders.
 
 ## Validate M06 on Colab
 
 For the [archived M06 run](algorithm_traceability.md#m06-colab-validation),
 pair the original M06 notebook and ZIP. That version expected 19 CPU tests.
-With the current [M07 workflow](#validate-m07-on-colab), section 11d retains
+With the current [M08A workflow](#validate-m08a-on-colab), section 11d retains
 the same M06 batch checks. Section 12 measures the new benchmark pipeline.
 Their timing boundaries differ.
 
@@ -438,9 +451,10 @@ The CPU suite runs `build.cpu`, `domain.image`, `io.pgm`, `cli.pgm`,
 `analysis.histogram`, `analysis.pair_score`, `analysis.rs`, `cli.analyze`,
 `experiment.fixture`, `experiment.fidelity`, `io.fixture`, `cli.fixture`,
 `execution.launch`, `execution.matrix`, `execution.optimization`, `execution.performance`,
-`cli.execution`, `execution.batch` and `cli.batch`. The current CUDA suite
+`cli.execution`, `execution.batch`, `cli.batch`, `execution.cpu_threaded`,
+`cli.benchmark` and `cli.cpu_threaded`. The current CUDA suite
 adds `cuda.batch` and `cuda.multi_gpu` to `build.cuda`, `cuda.agreement`
-and `cuda.optimized`. See [M07](#validate-m07-on-colab) for hardware requirements.
+and `cuda.optimized`. See [M08A](#validate-m08a-on-colab) for hardware requirements.
 
 Section 11 runs the compiled CPU CLI on the 3 × 2 binary PGM in
 `tests/fixtures/`. Check for `pixels=6` and a byte-for-byte match. The
@@ -489,7 +503,7 @@ or another runtime's build cache.
 ## Planned Colab acceptance
 
 Sections 11–12 cover single-device execution, batches and benchmark sweeps
-through M07. The scheduling studies remain planned. Colab supplies settings
+through M07 and CPU scheduling in M08A. GPU tile scheduling remains planned. Colab supplies settings
 to the same public CLI as a terminal. C++ and CUDA perform the numerical work.
 
 | Notebook section | First stage | Evidence required |
@@ -500,7 +514,7 @@ to the same public CLI as a terminal. C++ and CUDA perform the numerical work.
 | Single configuration | M04 | Print the exact command and record requested and effective values. A changed launch shape requires no rebuild. |
 | Numerical comparison | M04 | Run CPU and CUDA on identical inputs. Save exact integer comparisons, floating differences, statuses and negative cases. A skipped device test cannot count as a pass. |
 | Memory and transfers | M05 | Select supported variants and record constraints, effective allocation, transfer and stream policies. |
-| CPU scheduling | M08A | Add CPU worker and dynamic scheduling controls. |
+| CPU scheduling | M08A | Compare one and two workers, chunk sizes and static or dynamic assignments. Recompute efficiency from the recorded medians. |
 | GPU tile scheduling | M08B | Run the [scheduling study](experiments.md#m08b-scheduling-study) on one GPU. Export assignment traces separately from timed samples. |
 | Sweeps and visualization | M07 | Offer an explicit small run and opt-in bounded sweeps. Plot only verified comparisons. Label units, timing boundaries, variability and unavailable combinations. |
 | Results and export | M04–M09 | Export logs, reports and configuration with a single run ID. Add raw measurements, CSV, JSON and plots as implemented. Detect incomplete exports and retain failure diagnostics. |

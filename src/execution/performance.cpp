@@ -65,13 +65,23 @@ void Performance::validate() const {
 void Performance::summarize() {
     validate();
     speedup.reset();
+    strong_scaling_speedup.reset();
+    parallel_efficiency.reset();
     summarize_times(cpu, repetitions);
-    if (cuda.samples.empty()) return; // Serial reference only.
-    summarize_times(cuda, repetitions);
-    if (*cpu.median > 0 && *cuda.median > 0) {
-        const double ratio = *cpu.median / *cuda.median;
-        if (std::isfinite(ratio) && ratio > 0) speedup = ratio;
-    }
+    if (!cpu_threads && cuda.samples.empty()) return;
+    auto& target = cpu_threads ? threaded : cuda;
+    summarize_times(target, repetitions);
+    auto ratio = [&](double baseline) -> std::optional<double> {
+        if (baseline <= 0 || *target.median <= 0) return {};
+        const auto value = baseline / *target.median;
+        if (!std::isfinite(value) || value <= 0) return {};
+        return value;
+    };
+    speedup = ratio(*cpu.median);
+    if (!cpu_threads) return;
+    summarize_times(one_worker, repetitions);
+    strong_scaling_speedup = ratio(*one_worker.median);
+    if (strong_scaling_speedup) parallel_efficiency = *strong_scaling_speedup / cpu_threads;
 }
 
 WorkDistribution work_distribution(const Launch& p) {

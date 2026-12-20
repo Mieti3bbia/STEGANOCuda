@@ -15,6 +15,15 @@ struct Performance {
     unsigned warmup{1}, repetitions{10};
     WallTimes cpu, cuda;
     std::optional<double> speedup;
+    // Keep the unthreaded oracle separate from a matched one-worker run.
+    unsigned cpu_threads{};
+    WallTimes threaded, one_worker;
+    std::optional<double> strong_scaling_speedup, parallel_efficiency;
+    struct StageSample {
+        double wall_ms{};
+        std::vector<CpuWorker> workers;
+    };
+    std::vector<std::vector<StageSample>> cpu_stages;
     // Sweeps retain each completed CUDA interval, in the same order as cuda.samples.
     bool capture_device_times{};
     std::vector<Timings> device_times;

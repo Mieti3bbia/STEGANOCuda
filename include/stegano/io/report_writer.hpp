@@ -24,6 +24,7 @@ struct ExecutionReport {
     std::optional<std::uint64_t> experiment_id;
     std::string_view outcome;
     const execution::Performance* performance{};
+    const execution::CpuRun* cpu_run{};
 };
 
 class ReportWriter {

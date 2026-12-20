@@ -1,4 +1,4 @@
-# M07 · Confrontare più configurazioni
+# M07 e M08A · Confrontare più configurazioni
 
 Usa `benchmark` per rispondere a una domanda per volta. Per esempio, quanto cambia
 il tempo di analisi passando da 128 a 256 thread per blocco, a parità di griglia?
@@ -24,6 +24,7 @@ Per CUDA usa l'eseguibile della build CUDA. Su Colab la sezione **12** del
 | --- | --- |
 | [smoke.json](configs/smoke.json) | 6 richieste su matrici 37 × 11. Su CPU sono misurabili due riferimenti. Su T4 si attendono cinque misure e un duplicato. |
 | [scaling.json](configs/scaling.json) | 45 richieste CUDA. Varia dimensioni, distribuzioni, griglie, blocchi, tile, memoria, stream e assegnazione dei batch. Su una GPU i casi che ne richiedono due restano `unavailable`. |
+| [cpu-threaded.json](configs/cpu-threaded.json) | 16 configurazioni CPU. Misura una matrice 1025 × 513 e un batch di sette matrici 257 × 129 con uno e due worker. |
 
 La prima prova controlla il funzionamento. Per il paper usa carichi rappresentativi,
 un'unica versione e lo stesso host. Ricontrolla le differenze tra i lanci
@@ -118,6 +119,40 @@ all'interno della stessa esecuzione usando carico, metodo, hardware, piano
 effettivo, politica temporale e numero di serie. [report.py](report.py)
 esporta i dati. Il tempo impiegato da Python è esterno alle misure.
 
+## CPU multithread
+
+```sh
+./build/cpu/steganocuda benchmark --config benchmarks/configs/cpu-threaded.json --output build/m08a
+```
+
+Nei grafici confronta prima le righe con lo stesso `p` e lo stesso `chunk`.
+Se `dynamic` riduce lo squilibrio ma aumenta il tempo, verifica il costo
+delle richieste alla coda variando solo la dimensione dei chunk. Nei CSV
+i tempi sono in millisecondi. Usa le mediane delle serie della stessa riga.
+
+| Grandezza | Rapporto | Domanda |
+| --- | --- | --- |
+| `speedup` | `cpu_ms / wall_ms` | Quanto guadagno rispetto al codice seriale? |
+| `strong_scaling_speedup` | `one_worker_ms / wall_ms` | Quanto guadagno passando da un worker a p worker? |
+| `parallel_efficiency` | `strong_scaling_speedup / cpu_threads` | Quale frazione dello scaling lineare osservo? |
+
+Il tempo include avvio, assegnazione, attesa e aggregazione. Il riferimento a
+un worker usa la stessa configurazione e gli stessi dati. Per p = 1 riusa
+la misura stessa. La distribuzione effettiva compare in `samples.csv` nei
+campi `cpu_stages` per immagini singole e `workers` per batch.
+
+Per confrontare **dimensioni diverse nello stesso batch**, salva un file JSON
+con questa struttura. Usa `input-dir` con una tua cartella di PGM oppure
+`input-list` con un percorso per riga per fissare l'ordine dei file.
+
+```json
+{
+  "schema": "steganocuda.benchmark.v1",
+  "defaults": {"backend": "cpu-threaded", "algorithm": "batch", "input-dir": "tests/fixtures"},
+  "cases": [{"id": "mixed", "sweep": {"cpu-threads": [1, 2], "schedule": ["static", "dynamic"], "chunk-size": [1, 2]}}]
+}
+```
+
 ## Leggere i risultati
 
 | File | Contenuto |
@@ -140,8 +175,8 @@ I controlli numerici sono esterni. `setup_ms` e `preparation_ms` descrivono
 il lavoro iniziale. I tempi CUDA sommati su stream o worker possono
 sovrapporsi. Per i rapporti usa le mediane di `wall_ms` e `cpu_ms`.
 
-- `speedup` = mediana CPU / mediana CUDA per la stessa operazione.
-- `strong_scaling_speedup` = mediana su una GPU / mediana su p GPU a lavoro
+- `speedup` = mediana CPU seriale / mediana della variante per la stessa operazione.
+- Per CUDA, `strong_scaling_speedup` = mediana su una GPU / mediana su p GPU a lavoro
   fisso. `parallel_efficiency` = questo rapporto / p. Il [runner batch](../src/application/batch_benchmark.cpp)
   richiede almeno due GPU fisiche attive con impostazioni equivalenti e
   misura il riferimento sul primo dispositivo. Le efficienze dei thread
@@ -161,7 +196,7 @@ della memoria di sistema. Controlla `omitted` per la coda non visitata.
 
 `passed` indica una misura valida, `duplicate` un alias, `unavailable`
 una risorsa assente, `unsupported` una combinazione non supportata
-(inclusi i controlli M08), `skipped` un limite raggiunto, `failed` un
+(inclusi i controlli futuri M08B), `skipped` un limite raggiunto, `failed` un
 errore di esecuzione e `mismatch` una discordanza. Solo `passed` entra
 nelle serie. Un riferimento CPU da solo lascia vuoto lo speedup.
 

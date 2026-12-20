@@ -30,6 +30,9 @@ struct Transfer {
 
 struct WorkerResult {
     std::vector<std::size_t> completed;
+    std::vector<std::size_t> claimed;
+    std::uint64_t pixels{};
+    double capacity_wait_ms{};
     std::vector<Transfer> transfers;
     std::string error;
     double wall_ms{};
@@ -43,6 +46,8 @@ struct BatchResult {
     std::vector<JobResult> jobs;
     std::vector<WorkerResult> workers;
     std::size_t succeeded{}, peak_in_flight{};
+    std::size_t peak_raster_bytes{};
+    std::optional<execution::CpuStage> cpu_stage;
     double wall_ms{};
     BatchComparison comparison{BatchComparison::in_worker};
     bool ok() const;

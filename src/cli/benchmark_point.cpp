@@ -123,8 +123,17 @@ std::string batch_samples(const application::BatchMeasurement& result, bool gpu)
             row.field("wall_ms", s.pipeline_ms);
             row.field("dispatch_ms", s.dispatch_ms);
             row.field("one_gpu_ms", s.one_gpu_ms);
+            if (s.one_worker_ms) {
+                row.field("one_worker_ms", s.one_worker_ms);
+                row.field("peak_raster_bytes", s.peak_raster_bytes);
+            }
             row.objects("workers", s.workers.size(), [&](JsonObject& worker, std::size_t j) {
                 worker.field("wall_ms", s.workers[j].wall_ms);
+                if (s.one_worker_ms) {
+                    worker.field("capacity_wait_ms", s.workers[j].capacity_wait_ms);
+                    worker.field("pixels", s.workers[j].pixels);
+                    worker.numbers("claimed_ids", s.workers[j].claimed);
+                }
                 if (gpu) intervals(worker, s.workers[j].intervals);
             });
         });
@@ -137,8 +146,12 @@ void batch(Options& opts, Budget budget, const execution::Performance& policy, b
     const bool gpu = plan.workers.front().device.has_value();
     // Includes paired result arrays, job descriptors, transfer records and
     // serialized reports. Cap the diagnostic data even with many devices.
-    budget.reserve(checked_product(plan.image_count, gpu ? 65536 : 16384, "batch records"));
+    budget.reserve(checked_product(plan.image_count, gpu || plan.threaded() ? 65536 : 16384, "batch records"));
     budget.reserve(checked_product(plan.workers.size(), 256ULL * policy.repetitions, "worker samples"));
+    if (plan.threaded()) {
+        budget.reserve(checked_product(plan.image_count, 32ULL * policy.repetitions, "assignment samples"));
+        budget.reserve(checked_product(plan.workers.size(), 16384, "CPU worker records"));
+    }
     std::vector<Input> inputs;
     std::uint64_t largest{};
     for (const auto& job : opts.jobs) {
@@ -155,14 +168,16 @@ void batch(Options& opts, Budget budget, const execution::Performance& policy, b
     const auto planning = Clock::now();
     const auto description = json_report([&](JsonObject& out) {
         out.field("scope", "pipeline_wall");
-        out.field("schedule", plan.schedule);
+        if (plan.threaded()) io::detail::cpu_policy(out, plan.workers.front().config.cpu);
+        else out.field("schedule", plan.schedule);
         out.field("batch_size", plan.batch_size);
         out.objects("inputs", inputs.size(), [&](JsonObject& item, std::size_t i) {
             describe_input(item, inputs[i], opts.jobs[i]);
         });
         out.objects("workers", plan.workers.size(), [&](JsonObject& worker, std::size_t w) {
             const auto& desc = plan.workers[w];
-            worker.numbers("ids", desc.jobs);
+            if (plan.threaded() && desc.config.cpu.dynamic) worker.null("ids");
+            else worker.numbers("ids", desc.jobs);
             worker.field("batched", desc.batched);
             if (desc.device) worker.field("pci_bus_id", desc.device->pci_bus_id);
             auto backend = compute::make_backend(desc.config);
@@ -199,6 +214,12 @@ void single(Options& opts, Budget budget, execution::Performance policy, bool me
     const auto pixels = checked_product(width, height, "input pixels");
     budget.reserve(checked_product(pixels, op == Operation::analyze ? 1 : 3, "resident rasters"));
     budget.reserve(checked_sum(16384, 128ULL * policy.repetitions, "single records"));
+    if (opts.execution->backend == "cpu-threaded") {
+        const auto workers = opts.execution->cpu.threads;
+        if (op != Operation::analyze) budget.reserve(pixels, false);
+        budget.reserve(checked_product(workers, 8192 + 512ULL * policy.repetitions, "worker samples"));
+        budget.reserve(checked_product(execution::CpuStage::trace_limit, 32, "chunk ownership"));
+    }
     std::optional<domain::Image> cover;
     std::optional<domain::FixtureManifest> manifest;
     if (op == Operation::verify) {
@@ -219,6 +240,7 @@ void single(Options& opts, Budget budget, execution::Performance policy, bool me
             out.field("seed", opts.trial.seed);
         }
         if (manifest) out.field("experiment_id", io::FixtureFiles::hex_id(manifest->experiment_id()));
+        if (const auto* cpu = backend->cpu_run()) io::detail::cpu_policy(out, cpu->config);
         preview(out, *backend, op, {input.shape}, budget, 1);
         out.field("host_bytes_bound", budget.host);
         out.field("device_bytes_bound", budget.device);
@@ -253,11 +275,21 @@ void single(Options& opts, Budget budget, execution::Performance policy, bool me
     const auto measurements = json_report([&](JsonObject& out) {
         out.field("raster_id", raster);
         out.object("effective", [&](JsonObject& effective) {
-            io::detail::effective_json(effective, backend->name(), backend->device_run(), opts.command);
+            io::detail::effective_json(effective, backend->name(), backend->device_run(), opts.command, backend->cpu_run());
         });
         out.objects("samples", policy.repetitions, [&](JsonObject& row, std::size_t i) {
             row.field("cpu_ms", policy.cpu.samples.at(i));
-            row.field("wall_ms", backend->device_run() ? policy.cuda.samples.at(i) : policy.cpu.samples.at(i));
+            const auto& wall = policy.cpu_threads ? policy.threaded : backend->device_run() ? policy.cuda : policy.cpu;
+            row.field("wall_ms", wall.samples.at(i));
+            if (policy.cpu_threads) {
+                row.field("one_worker_ms", policy.one_worker.samples.at(i));
+                const auto& stages = policy.cpu_stages.at(i);
+                row.objects("cpu_stages", stages.size(), [&](JsonObject& stage, std::size_t j) {
+                    stage.field("stage", backend->cpu_run()->stages.at(j).name);
+                    stage.field("wall_ms", stages[j].wall_ms);
+                    io::detail::cpu_workers(stage, stages[j].workers);
+                });
+            }
             if (backend->device_run()) intervals(row, policy.device_times.at(i));
         });
     });

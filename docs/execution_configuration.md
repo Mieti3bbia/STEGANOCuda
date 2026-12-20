@@ -1,7 +1,7 @@
 # Execution configuration architecture
 
-**M04–M07 implementation and M08–M09 design.** Both builds support `cpu` and
-`cpu-serial`. The CUDA-enabled build supports `cuda-naive` and `cuda-optimized` on one device per worker.
+**M04–M08A implementation and M08B–M09 design.** Both builds support `cpu`,
+`cpu-serial` and `cpu-threaded`. The CUDA-enabled build supports `cuda-naive` and `cuda-optimized` on one device per worker.
 Independent [M04](algorithm_traceability.md#m04-colab-validation) and
 [M05](algorithm_traceability.md#m05-colab-validation) runs passed on one Tesla T4 each.
 See the [milestone acceptance criteria](milestones.md) for
@@ -480,7 +480,53 @@ dispatch time and estimated workload memory with `--max-cases`, `--max-seconds`
 and `--max-bytes`. The [schema and examples](../benchmarks/README.md) specify
 how aliases and scopes combine and how the output records limited runs.
 
-## Controls planned after M07
+## M08A CPU scheduling
+
+Select `--backend cpu-threaded` for `analyze`, `generate`, `verify` and
+`batch`. Both the ordinary CLI and benchmarks use the same [parser](../src/execution/config.cpp).
+The serial backend stays the default. CPU scheduling rejects CUDA controls.
+
+| Option | Meaning |
+| --- | --- |
+| `--cpu-threads P` | 1–256 software workers, default 2. A worker can be idle. Inspect the host topology separately. |
+| `--schedule static` | Default. Assign consecutive chunks, distributing the remainder to the first workers. Batch also accepts `contiguous`. |
+| `--schedule dynamic` | Workers claim the next chunk ID from one bounded atomic counter. The counter resets for every stage and repetition. |
+| `--chunk-size C` | Positive integer, default 4096 elements for single-image operations and 1 image for batch. |
+
+The [scheduler](../src/execution/cpu_schedule.cpp) starts a fresh team for
+each nonempty stage and joins before merging results. A chunk with ID k
+covers [kC, min((k+1)C, N)). The [threaded backend](../src/compute/cpu/cpu_threaded_backend.cpp)
+uses pixels for histogram, fixture and fidelity. RS uses complete groups of
+four pixels per row. The group index advances to the next row after
+`floor(width / 4)` groups. Pixel tails still count in the histogram.
+Counts stay local until the merge in worker order. Fixture selection uses
+the same serial random stream as CUDA. Workers then process disjoint pixels.
+
+`effective.stages` describes the final call. `chunk_owners[k]` identifies the
+worker that processed chunk k. The trace retains up to 4096 entries per stage
+and flags truncation. Per-worker counts cover the full input. Empty RS domains
+use `no_work`. `wall_ms` per worker runs from gate release on that thread to
+completion. `finish_gap_ms` measures the time from its finish to the final
+worker's finish. An OS scheduling delay can contribute to this gap.
+Stage wall time includes thread startup and joins. `cpu_wall_ms` also includes
+local allocation, decision generation and merges. `peak_work_bytes` covers
+the private counters and decision map, excluding input/output rasters,
+thread stacks and diagnostics.
+
+The [batch executor](../src/application/batch_executor.cpp) uses one team
+for the collection and serial analysis inside each worker. The global
+`--batch-size` limit bounds concurrent decoded images independently of C.
+Dynamic workers have `planned_ids: null`. Their `claimed_ids` include input
+errors and `completed_ids` contain successes. Jobs remain ordered by input ID.
+`capacity_wait_ms` records time waiting for a free image slot. `peak_raster_bytes`
+counts concurrent decoded pixel buffers from registration to slot release.
+Neither memory value estimates process RSS. A direct batch uses the reference
+algorithm on each image. The benchmark also compares all raster identities
+and counts with a separate serial batch outside the timed interval.
+
+See the [CPU study](experiments.md#m08a-cpu-study) for the two speedup baselines.
+
+## Controls planned after M08A
 
 These are candidate spellings for **direct runtime inputs**. Add each to
 the public CLI and notebook only when its backend implements and validates
@@ -489,7 +535,6 @@ define the evidence required before use.
 
 | First stage | Proposed options | Applicability |
 | --- | --- | --- |
-| M08A | `--cpu-threads`, `--chunk-size`, `--schedule` | CPU workers and static or dynamic assignment. Use pixels for pixel loops, whole groups for RS. |
 | M08B | `--tile-schedule`, `--tiles-per-claim`, `--trace-assignments` | Proposed controls for one block per tile, contiguous, cyclic or dynamic assignment. Only dynamic claims accept a positive chunk size. Collect traces separately from timing. |
 
 ## Validation and run records
@@ -569,7 +614,7 @@ totals are zero. `driver_api_version` is the CUDA driver API level. See
 
 The notebook run directory provides source provenance, environment and
 JUnit results. Failed calls report a diagnostic and no successful sidecar.
-M07 stores benchmark cases in `report.json`. Scheduling fields for M08 remain reserved.
+M07 stores benchmark cases in `report.json`. GPU tile scheduling fields for M08B remain reserved.
 
 | Record | Required fields when applicable |
 | --- | --- |

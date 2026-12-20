@@ -1,0 +1,19 @@
+{
+  "schema": "steganocuda.benchmark.v1",
+  "defaults": {
+    "backend": "cpu-threaded", "synthetic": "uniform", "seed": 42,
+    "warmup": 1, "repetitions": 10
+  },
+  "cases": [
+    {
+      "id": "image",
+      "options": {"width": 1025, "height": 513},
+      "sweep": {"cpu-threads": [1, 2], "schedule": ["static", "dynamic"], "chunk-size": [256, 4096]}
+    },
+    {
+      "id": "batch",
+      "options": {"algorithm": "batch", "width": 257, "height": 129, "matrix-count": 7, "batch-size": 2},
+      "sweep": {"cpu-threads": [1, 2], "schedule": ["static", "dynamic"], "chunk-size": [1, 3]}
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 #include "stegano/application/batch_executor.hpp"
 
 #include "stegano/application/analysis_service.hpp"
+#include "stegano/compute/cpu_serial_backend.hpp"
 #include "stegano/io/pgm_codec.hpp"
 
 #include <algorithm>
@@ -31,19 +32,31 @@ class Capacity {
     std::mutex mutex_;
     std::condition_variable changed_;
     std::size_t free_, limit_, peak_{};
+    std::size_t live_bytes_{}, peak_bytes_{};
 public:
     explicit Capacity(std::size_t n) : free_(n), limit_(n) {}
     std::size_t peak() const { return peak_; } // Read only after joining.
+    std::size_t peak_bytes() const { return peak_bytes_; }
 
     class Group {
         Capacity& pool_;
-        std::size_t n_;
+        std::size_t n_, bytes_{};
     public:
-        Group(Capacity& pool, std::size_t n) : pool_(pool), n_(n) {
+        Group(Capacity& pool, std::size_t n, double* wait = nullptr) : pool_(pool), n_(n) {
             std::unique_lock lock(pool_.mutex_);
-            pool_.changed_.wait(lock, [&] { return pool_.free_ >= n_; });
+            if (pool_.free_ < n_) {
+                const auto start = Clock::now();
+                pool_.changed_.wait(lock, [&] { return pool_.free_ >= n_; });
+                if (wait) *wait += elapsed(start);
+            }
             pool_.free_ -= n_;
             pool_.peak_ = std::max(pool_.peak_, pool_.limit_ - pool_.free_);
+        }
+        void decoded(std::size_t bytes) {
+            std::lock_guard lock(pool_.mutex_);
+            bytes_ += bytes;
+            pool_.live_bytes_ += bytes;
+            pool_.peak_bytes_ = std::max(pool_.peak_bytes_, pool_.live_bytes_);
         }
         Group(const Group&) = delete;
         Group& operator=(const Group&) = delete;
@@ -51,6 +64,7 @@ public:
             {
                 std::lock_guard lock(pool_.mutex_);
                 pool_.free_ += n_;
+                pool_.live_bytes_ -= bytes_;
             }
             pool_.changed_.notify_all();
         }
@@ -62,6 +76,29 @@ public:
 void assign_owners(const BatchPlan& plan, BatchResult& result) {
     if (!plan.batch_size || plan.workers.empty() || !plan.image_count || plan.image_count != result.jobs.size()) {
         throw std::invalid_argument("invalid batch size, workers or input count");
+    }
+    if (plan.threaded()) {
+        const auto& cpu = plan.workers.front().config.cpu;
+        cpu.validate();
+        if (cpu.threads != plan.workers.size() || cpu.schedule() != plan.schedule)
+            throw std::invalid_argument("inconsistent CPU batch policy");
+        for (std::size_t i = 0; i < plan.workers.size(); ++i) {
+            const auto& w = plan.workers[i];
+            if (w.device || w.batched || w.config.backend != "cpu-threaded" ||
+                w.config.cpu.chunk_size != cpu.chunk_size || w.config.cpu.threads != cpu.threads ||
+                w.config.cpu.dynamic != cpu.dynamic)
+                throw std::invalid_argument("inconsistent CPU worker");
+            if (cpu.dynamic) {
+                if (!w.jobs.empty()) throw std::invalid_argument("unexpected dynamic preassignment");
+            } else {
+                const auto [first, last] = cpu.range(plan.image_count, i);
+                if (last - first != w.jobs.size()) throw std::invalid_argument("invalid static range");
+                for (auto id = first; id < last; ++id) {
+                    if (w.jobs[id - first] != id) throw std::invalid_argument("invalid static assignment");
+                }
+            }
+        }
+        return;
     }
     std::vector<bool> assigned(result.jobs.size());
     std::set<int> ordinals;
@@ -88,17 +125,22 @@ void fail(JobResult& job, const char* status, const std::string& message) {
     job.error = message;
 }
 
-void process_group(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, std::size_t first,
+void process_group(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, const std::size_t* job_ids,
                    std::size_t count, compute::IComputeBackend& backend,
-                   WorkerResult& worker, std::vector<JobResult>& results, bool check_now) {
+                   WorkerResult& worker, std::vector<JobResult>& results, bool check_now,
+                   Capacity::Group* cpu_slot = nullptr) {
     std::vector<std::size_t> ids;
     std::vector<domain::Image> images;
-    for (std::size_t j = first; j < first + count; ++j) {
-        const auto id = plan.jobs[j];
+    for (std::size_t j = 0; j < count; ++j) {
+        const auto id = job_ids[j];
         const auto& job = jobs[id];
         try {
             auto image = job.matrix ? domain::synthetic_matrix(*job.matrix) :
                                      io::PgmCodec::read(fs::u8path(job.source));
+            if (cpu_slot) {
+                cpu_slot->decoded(image.pixels().size());
+                worker.pixels += image.pixels().size();
+            }
             results[id].raster = domain::raster_id(image);
             images.push_back(std::move(image));
             ids.push_back(id);
@@ -116,6 +158,7 @@ void process_group(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, st
         for (std::size_t j = 0; j < ids.size(); ++j) {
             auto& target = results[ids[j]];
             target.analysis = std::move(analyses.at(j));
+            if (cpu_slot) target.analysis->backend = "cpu-threaded";
             target.status = "ok";
             worker.completed.push_back(ids[j]);
         }
@@ -126,8 +169,35 @@ void process_group(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, st
         // A runtime error may poison the CUDA context. Do not retry on a
         // different device or label a later job on this worker successful.
         for (auto id : ids) fail(results[id], "compute_error", e.what());
-        throw;
+        if (!cpu_slot) throw;
     }
+}
+
+// One team owns the collection. Each worker processes an image serially,
+// so p workers do not create p additional nested teams. IDs index stable
+// result slots even if completion order differs from input order.
+void run_cpu_batch(const BatchPlan& plan, const std::vector<ImageJob>& jobs,
+                   Capacity& capacity, BatchResult& result) {
+    const auto& cpu = plan.workers.front().config.cpu;
+    result.cpu_stage = execution::run_cpu_stage(cpu, jobs.size(), "batch", "images",
+        [&](unsigned w, std::size_t first, std::size_t end) {
+            compute::CpuSerialBackend backend;
+            auto& worker = result.workers[w];
+            for (auto id = first; id < end; ++id) {
+                worker.claimed.push_back(id);
+                result.jobs[id].worker = w;
+                Capacity::Group slot(capacity, 1, &worker.capacity_wait_ms);
+                process_group(plan.workers[w], jobs, &id, 1, backend, worker, result.jobs, false, &slot);
+            }
+        });
+    for (std::size_t w = 0; w < result.workers.size(); ++w) {
+        auto& worker = result.workers[w];
+        worker.wall_ms = result.cpu_stage->workers[w].wall_ms;
+        if (!cpu.dynamic && worker.claimed != plan.workers[w].jobs)
+            throw std::logic_error("static CPU ownership changed");
+    }
+    result.wall_ms = result.cpu_stage->wall_ms;
+    result.peak_raster_bytes = capacity.peak_bytes();
 }
 
 void run_worker(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, std::size_t group_size,
@@ -146,7 +216,7 @@ void run_worker(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, std::
         for (std::size_t i = 0; i < plan.jobs.size();) {
             const auto count = std::min(group_size, plan.jobs.size() - i);
             Capacity::Group reserved(capacity, count);
-            process_group(plan, jobs, i, count, *backend, worker, results, check_now);
+            process_group(plan, jobs, plan.jobs.data() + i, count, *backend, worker, results, check_now);
             i += count;
         }
     } catch (const std::exception& e) {
@@ -216,15 +286,8 @@ bool BatchResult::ok() const {
         [](const auto& worker) { return worker.error.empty(); });
 }
 
-BatchResult BatchExecutor::run(const BatchPlan& plan, const std::vector<ImageJob>& jobs,
-                               BatchComparison comparison) {
-    if (comparison == BatchComparison::paired) throw std::invalid_argument("batch has not yet been compared");
-    BatchResult result;
-    result.comparison = comparison;
-    result.jobs.resize(jobs.size());
-    result.workers.resize(plan.workers.size());
-    assign_owners(plan, result);
-    Capacity capacity(plan.batch_size);
+static void run_assigned(const BatchPlan& plan, const std::vector<ImageJob>& jobs,
+                         Capacity& capacity, BatchResult& result) {
     std::vector<std::thread> threads;
     threads.reserve(plan.workers.size());
     const auto active = static_cast<std::size_t>(std::count_if(plan.workers.begin(), plan.workers.end(),
@@ -237,7 +300,7 @@ BatchResult BatchExecutor::run(const BatchPlan& plan, const std::vector<ImageJob
                 threads.emplace_back([&, i] {
                     const auto& worker = plan.workers[i];
                     run_worker(worker, jobs, worker.batched ? group_size : 1, capacity, result.workers[i],
-                               result.jobs, comparison == BatchComparison::in_worker);
+                               result.jobs, result.comparison == BatchComparison::in_worker);
                 });
             } catch (const std::system_error& e) {
                 result.workers[i].error = e.what();
@@ -250,6 +313,19 @@ BatchResult BatchExecutor::run(const BatchPlan& plan, const std::vector<ImageJob
     }
     for (auto& thread : threads) thread.join();
     result.wall_ms = elapsed(start);
+}
+
+BatchResult BatchExecutor::run(const BatchPlan& plan, const std::vector<ImageJob>& jobs,
+                               BatchComparison comparison) {
+    if (comparison == BatchComparison::paired) throw std::invalid_argument("batch has not yet been compared");
+    BatchResult result;
+    result.comparison = comparison;
+    result.jobs.resize(jobs.size());
+    result.workers.resize(plan.workers.size());
+    assign_owners(plan, result);
+    Capacity capacity(plan.batch_size);
+    if (plan.threaded()) run_cpu_batch(plan, jobs, capacity, result);
+    else run_assigned(plan, jobs, capacity, result);
     result.peak_in_flight = capacity.peak();
     for (const auto& job : result.jobs) {
         if (job.status == "pending") throw std::logic_error("unaccounted batch result");

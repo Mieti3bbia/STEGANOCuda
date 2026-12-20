@@ -46,7 +46,7 @@ void publish(Options& opts, const IComputeBackend& backend,
         return;
     }
     const io::ExecutionReport report{opts.command, backend.name(), opts.requested, backend.device_run(),
-                                     image, experiment, outcome, opts.measurements()};
+                                     image, experiment, outcome, opts.measurements(), backend.cpu_run()};
     io::ReportWriter::write(opts.execution_output, io::ReportWriter::render(report));
     try {
         write_result();

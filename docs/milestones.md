@@ -5,7 +5,7 @@ M06 [passed CPU and single-GPU validation](algorithm_traceability.md#m06-colab-v
 on 18 December 2026. Execution on two physical GPUs remains unverified.
 M07 implements [bounded sweeps](../benchmarks/README.md). The smoke benchmark
 passed on CPU and one Tesla T4. The extended scaling experiment remains open.
-M08A, M08B and M09 are planned. This document refines
+M08A passed CPU validation locally and on Colab. M08B and M09 are planned. This document refines
 [the original sequence](../Documents/SteganoCUDA_Implementation_Context.md)
 §11 using the [execution configuration architecture](execution_configuration.md)
 and the [specification](../Documents/SteganoCUDA_Project_Specification.pdf)
@@ -23,7 +23,7 @@ validated implementation are separate kinds of evidence.
 | [Performance](#single-input-measurements-after-m05) · FR08 subset | Single-input timing and work distribution | [17 CPU and three CUDA tests passed on Colab](algorithm_traceability.md#performance-colab-validation) with paired speedups verified for both CUDA backends. |
 | [M06](#m06-multi-gpu-execution) · FR07 | Static distribution of independent images | [19 CPU and four CUDA tests passed on one Tesla T4](algorithm_traceability.md#m06-colab-validation). Only `cuda.multi_gpu` was skipped. |
 | [M07](#m07-benchmarking) · FR08 | Controlled parameter sweeps | [20 CPU and four CUDA tests passed on Colab](algorithm_traceability.md#m07-colab-validation). Five measured cases and one equivalent request. |
-| [M08A](#m08a-cpu-threading-and-scheduling) · FR09 and FR11 | CPU threading and scheduling | Equivalent results, measured worker loads and stable ordering |
+| [M08A](#m08a-cpu-threading-and-scheduling) · FR09 and FR11 | CPU threading and scheduling | 22 CPU tests passed [locally](algorithm_traceability.md#m08a-cpu-validation) and [on Colab](algorithm_traceability.md#m08a-colab-validation). All 16 CPU benchmark cases passed. |
 | [M08B](#m08b-gpu-workload-distribution-and-dynamic-scheduling) · Paper focus | Static and dynamic tile assignment on one GPU | Exact coverage, measured assignments and controlled performance comparisons |
 | [M09](#m09-final-integration) | CLI, notebook and documentation | Full regression matrix, replayable artifacts and explicit gaps |
 
@@ -252,6 +252,9 @@ Keep unsupported cases explicit until the corresponding kernels exist.
   allocation, H2D, kernel, D2H and host timings. Exclude unverified comparisons.
 
 ## M08A CPU threading and scheduling
+
+Implemented with [native C++17 threads](execution_configuration.md#m08a-cpu-scheduling)
+and a [16-case study](experiments.md#m08a-cpu-study). No CUDA toolkit is required.
 
 - Retain the serial reference. Vary worker counts including one, chunk size
   in declared units, static and dynamic scheduling and thread-local

@@ -50,7 +50,11 @@ void compare(const Observation& ref, const Observation& candidate) {
 }
 
 WorkerSample summarize(const WorkerResult& worker) {
-    WorkerSample s{worker.wall_ms, {}};
+    WorkerSample s;
+    s.wall_ms = worker.wall_ms;
+    s.capacity_wait_ms = worker.capacity_wait_ms;
+    s.pixels = worker.pixels;
+    s.claimed = worker.claimed;
     for (const auto& transfer : worker.transfers) {
         const auto& t = transfer.run.timings;
         s.intervals.allocation_ms += t.allocation_ms;
@@ -82,24 +86,32 @@ BatchMeasurement benchmark_batch(const BatchPlan& plan, const std::vector<ImageJ
                                  const execution::Performance& policy) {
     policy.validate();
     const bool gpu = plan.workers.front().device.has_value();
-    const bool scaling = has_scaling_baseline(plan);
+    const bool threaded = plan.threaded();
+    const bool scaling = threaded ? plan.workers.size() > 1 : has_scaling_baseline(plan);
     BatchPlan one = plan;
-    one.workers.resize(1);
-    one.workers[0].jobs.resize(jobs.size());
-    std::iota(one.workers[0].jobs.begin(), one.workers[0].jobs.end(), std::size_t{0});
+    if (threaded) {
+        auto flags = plan.workers.front().settings;
+        flags["--cpu-threads"] = "1";
+        flags["--batch-size"] = std::to_string(plan.batch_size);
+        one = execution::plan_batch(std::move(flags), jobs.size(), {});
+    } else {
+        one.workers.resize(1);
+        one.workers[0].jobs.resize(jobs.size());
+        std::iota(one.workers[0].jobs.begin(), one.workers[0].jobs.end(), std::size_t{0});
+    }
     const auto cpu = execution::plan_batch({{"--batch-size", std::to_string(plan.batch_size)},
-                                            {"--schedule", plan.schedule}}, jobs.size(), {});
+                                            {"--schedule", threaded ? "contiguous" : plan.schedule}}, jobs.size(), {});
     BatchMeasurement output;
     std::vector<std::optional<std::uint64_t>> identities(jobs.size());
     for (unsigned i = 0; i < policy.warmup + policy.repetitions; ++i) {
         // Alternate both the CPU/target and the one/many order. Each call
         // starts fresh workers, with reuse only within that batch.
         std::optional<Observation> reference, baseline;
-        if (gpu && i % 2 == 0) reference = observe(cpu, jobs);
+        if ((gpu || threaded) && i % 2 == 0) reference = observe(cpu, jobs);
         if (scaling && i % 2 == 0) baseline = observe(one, jobs);
         auto current = observe(plan, jobs);
         if (scaling && !baseline) baseline = observe(one, jobs);
-        if (gpu && !reference) reference = observe(cpu, jobs);
+        if ((gpu || threaded) && !reference) reference = observe(cpu, jobs);
         if (reference) compare(*reference, current);
         if (baseline) compare(*baseline, current);
         for (std::size_t j = 0; j < jobs.size(); ++j) {
@@ -114,7 +126,10 @@ BatchMeasurement benchmark_batch(const BatchPlan& plan, const std::vector<ImageJ
         s.cpu_ms = reference ? reference->ms : current.ms;
         s.pipeline_ms = current.ms;
         s.dispatch_ms = current.result.wall_ms;
-        if (baseline) s.one_gpu_ms = baseline->ms;
+        if (threaded) {
+            s.one_worker_ms = baseline ? baseline->ms : current.ms;
+            s.peak_raster_bytes = current.result.peak_raster_bytes;
+        } else if (baseline) s.one_gpu_ms = baseline->ms;
         for (const auto& w : current.result.workers) s.workers.push_back(summarize(w));
         output.samples.push_back(std::move(s));
         if (output.samples.size() == policy.repetitions) {

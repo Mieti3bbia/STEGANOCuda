@@ -54,6 +54,29 @@ every result agrees. This measures the checked pipeline including host costs.
 It cannot establish kernel-only speedup. With one GPU the notebook leaves
 physical scaling unavailable.
 
+## M08A CPU study
+
+Use the [CPU sweep](../benchmarks/configs/cpu-threaded.json) to compare
+static and dynamic assignment with identical workloads. For mixed sizes,
+use a fixed ordered PGM list. Repeat with the largest inputs clustered and
+interleaved, retaining order within each comparison. Report the logical CPU
+limit and physical core count separately from the software worker count p.
+
+Use the same [timing scope](../benchmarks/README.md#cpu-multithread) throughout.
+For each candidate the runner times the serial implementation, a one-worker
+run of that same policy and the p-worker run. It alternates order and checks
+integer counts, fixture bytes or individual batch results outside timing.
+At p = 1 the one-worker series is reused. `speedup` divides the serial median
+by the target median. `strong_scaling_speedup` divides the one-worker median
+by the target median, and `parallel_efficiency` divides that ratio by p.
+Include idle workers in p. Report the actual assignments and time spent
+waiting for a batch slot. Worker time includes scheduling and waiting.
+
+Compare `samples.csv` with the last assignment in `report.json`. The latter
+is one observation. For unequal image sizes, use pixels per worker alongside
+image counts. Report the IQR and retain slowdowns. The bounded ownership
+trace, per-worker counters, thread creation and joins are part of the measured cost.
+
 ## M08B scheduling study
 
 **RQ6. When does dynamic tile assignment repay its coordination cost on one GPU?**

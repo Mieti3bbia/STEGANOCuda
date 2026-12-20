@@ -14,7 +14,7 @@ struct DeviceIdentity {
 
 struct WorkerPlan {
     ExecutionConfig config;
-    std::optional<DeviceIdentity> device; // Absent for the single serial CPU worker.
+    std::optional<DeviceIdentity> device; // Absent for CPU workers.
     Options settings;
     std::vector<std::size_t> jobs;
     bool batched{};
@@ -24,6 +24,8 @@ struct BatchPlan {
     std::string schedule;
     std::size_t image_count{}, batch_size{};
     std::vector<WorkerPlan> workers;
+
+    bool threaded() const { return !workers.empty() && workers.front().config.backend == "cpu-threaded"; }
 };
 
 // Planning uses plain values so partitioning never requires a CUDA context.

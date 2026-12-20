@@ -3,6 +3,7 @@
 #include "report_format.hpp"
 
 #include <array>
+#include <algorithm>
 
 namespace stegano::io {
 namespace {
@@ -127,7 +128,16 @@ void performance_json(JsonObject& out, const Performance& p) {
     times_json(out, "cpu_ms", p.cpu);
     times_json(out, "cuda_ms", p.cuda);
     out.field("speedup", p.speedup);
-    out.field("speedup_status", !gpu ? "reference" : p.speedup ? "ok" : "timer_resolution");
+    out.field("speedup_status", !gpu && !p.cpu_threads ? "reference" : p.speedup ? "ok" : "timer_resolution");
+    if (p.cpu_threads) {
+        out.field("cpu_threads", p.cpu_threads);
+        times_json(out, "threaded_ms", p.threaded);
+        times_json(out, "one_worker_ms", p.one_worker);
+        out.field("strong_scaling_speedup", p.strong_scaling_speedup);
+        out.field("parallel_efficiency", p.parallel_efficiency);
+        out.field("parallel_efficiency_status", p.parallel_efficiency ? "ok" : "timer_resolution");
+        return;
+    }
     // Strong scaling needs a one-GPU baseline and p distinct GPUs.
     out.null("parallel_efficiency");
     out.field("parallel_efficiency_status", gpu ? "single_gpu" : "cpu_reference");
@@ -190,8 +200,47 @@ void device_policy(JsonObject& out, const DeviceRun& d, bool optimized, std::str
 
 } // namespace
 
+void detail::cpu_policy(JsonObject& out, const CpuConfig& config) {
+    out.field("cpu_threads", config.threads);
+    out.field("schedule", config.schedule());
+    out.field("chunk_size", config.chunk_size);
+}
+
+void detail::cpu_workers(JsonObject& out, const std::vector<CpuWorker>& workers) {
+    out.objects("workers", workers.size(), [&](JsonObject& entry, std::size_t w) {
+        const auto& worker = workers[w];
+        entry.field("worker", w);
+        entry.field("chunks", worker.chunks);
+        entry.field("work_items", worker.items);
+        entry.field("wall_ms", worker.wall_ms);
+        entry.field("finish_gap_ms", worker.finish_gap_ms);
+    });
+}
+
+void detail::cpu_stage(JsonObject& out, const CpuStage& stage) {
+    out.field("stage", stage.name);
+    out.field("unit", stage.unit);
+    out.field("status", stage.items ? "completed" : "no_work");
+    out.field("work_items", stage.items);
+    out.field("chunks", stage.chunks);
+    out.numbers("chunk_owners", stage.owners);
+    out.field("trace_truncated", stage.chunks > stage.owners.size());
+    out.field("wall_ms", stage.wall_ms);
+    std::size_t active = 0, busiest = 0;
+    for (const auto& worker : stage.workers) {
+        if (worker.items) ++active;
+        busiest = std::max(busiest, worker.items);
+    }
+    out.field("workers_with_work", active);
+    if (busiest) {
+        const auto mean = static_cast<double>(stage.items) / static_cast<double>(stage.workers.size());
+        out.field("load_balance_efficiency", mean / static_cast<double>(busiest));
+    } else out.null("load_balance_efficiency");
+    cpu_workers(out, stage.workers);
+}
+
 void detail::effective_json(JsonObject& out, std::string_view backend, const execution::DeviceRun* run,
-                            std::string_view command) {
+                            std::string_view command, const CpuRun* cpu) {
     out.field("backend", backend);
     const bool optimized = backend == "cuda-optimized";
     if (run) {
@@ -199,6 +248,16 @@ void detail::effective_json(JsonObject& out, std::string_view backend, const exe
         device_policy(out, *run, optimized, command);
     } else {
         out.null("device");
+    }
+    if (cpu) {
+        cpu_policy(out, cpu->config);
+        out.field("cpu_wall_ms", cpu->wall_ms);
+        out.field("peak_work_bytes", cpu->local_bytes + cpu->decision_bytes);
+        out.field("local_counter_bytes", cpu->local_bytes);
+        out.field("decision_map_bytes", cpu->decision_bytes);
+        out.objects("stages", cpu->stages.size(), [&](JsonObject& stage, std::size_t i) {
+            cpu_stage(stage, cpu->stages[i]);
+        });
     }
     out.objects("kernels", run ? run->launches.size() : 0, [&](JsonObject& kernel, std::size_t i) {
         launch_json(kernel, run->launches[i], optimized, command == "preview");
@@ -216,10 +275,10 @@ std::string ReportWriter::render(const ExecutionReport& r) {
         out.object("workload", [&](JsonObject& workload) { workload_json(workload, r); });
         out.object("comparison", [&](JsonObject& comparison) {
             comparison.field("reference", "cpu-serial");
-            comparison.field("status", r.device ? "passed" : "reference");
+            comparison.field("status", r.device || r.cpu_run ? "passed" : "reference");
         });
         out.object("effective", [&](JsonObject& effective) {
-            detail::effective_json(effective, r.backend, r.device, r.command);
+            detail::effective_json(effective, r.backend, r.device, r.command, r.cpu_run);
         });
         if (r.performance) {
             out.object("performance", [&](JsonObject& perf) { performance_json(perf, *r.performance); });
@@ -233,6 +292,18 @@ std::string ReportWriter::performance_text(const execution::Performance& p, cons
     auto out = detail::report_stream();
     out << "Compute wall time (ms)  warmup=" << p.warmup << "  repetitions=" << p.repetitions
         << "\nCPU median=" << p.cpu.median.value() << "  IQR=" << p.cpu.iqr.value();
+    if (p.cpu_threads) {
+        out << "\nCPU threaded (" << p.cpu_threads << " workers) median=" << p.threaded.median.value()
+            << "  IQR=" << p.threaded.iqr.value() << "\nSpeedup (serial / threaded)=";
+        if (p.speedup) out << *p.speedup << "x";
+        else out << "unavailable";
+        out << "\nOne-worker median=" << p.one_worker.median.value();
+        if (p.strong_scaling_speedup)
+            out << "  S(p)=" << *p.strong_scaling_speedup << "x  E(p)=" << 100.0 * *p.parallel_efficiency << '%';
+        else out << "  Scaling unavailable (timer resolution)";
+        out << '\n';
+        return out.str();
+    }
     if (!device) {
         out << "\nSpeedup and parallel efficiency unavailable (serial reference only)\n";
         return out.str();

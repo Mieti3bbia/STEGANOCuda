@@ -180,6 +180,20 @@ ExecutionConfig parse_config(const Options& options, Operation operation) {
         }
         return config;
     }
+    if (config.backend == "cpu-threaded") {
+        auto& cpu = config.cpu;
+        if (auto t = take(pending, "--cpu-threads"); !t.empty())
+            cpu.threads = static_cast<unsigned>(unsigned_value(t, "--cpu-threads", CpuConfig::max_threads));
+        if (auto c = take(pending, "--chunk-size"); !c.empty())
+            cpu.chunk_size = static_cast<std::size_t>(unsigned_value(c, "--chunk-size", SIZE_MAX));
+        if (auto policy = take(pending, "--schedule"); !policy.empty()) {
+            if (policy != "static" && policy != "dynamic")
+                throw std::invalid_argument("cpu-threaded --schedule expects static or dynamic");
+            cpu.dynamic = policy == "dynamic";
+        }
+        if (!pending.empty()) throw std::invalid_argument(pending.begin()->first + " is unsupported on cpu-threaded");
+        return config;
+    }
     if (config.backend != "cuda-naive" && config.backend != "cuda-optimized") {
         throw std::invalid_argument("unsupported backend: " + config.backend);
     }

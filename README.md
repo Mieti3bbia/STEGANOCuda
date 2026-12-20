@@ -1,7 +1,7 @@
 # SteganoCUDA
 
 SteganoCUDA analizza immagini in scala di grigi e confronta le prestazioni
-di CPU seriale e CUDA. Cerca regolarità statistiche compatibili con la
+di CPU seriale, CPU multithread e CUDA. Cerca regolarità statistiche compatibili con la
 sostituzione del bit meno significativo dei pixel (LSB). **Un singolo
 indicatore non dimostra la presenza di un messaggio nascosto.**
 
@@ -9,7 +9,7 @@ Progetto di *Parallel and Distributed Programming*, MSc in Computer Science,
 Università di Camerino · Track 3, Image Processing and Manipulation.
 
 [Prima prova](#1-prima-prova) · [Architettura UML](#2-architettura-uml) ·
-[Blocchi e thread](#3-dove-si-divide-il-lavoro) · [CUDA](#4-configurare-cuda) ·
+[CPU multithread](#cpu-multithread-m08a) · [Blocchi e thread](#3-dove-si-divide-il-lavoro) · [CUDA](#4-configurare-cuda) ·
 [Batch e multi-GPU](#elaborare-una-raccolta-con-batch) · [Altri comandi](#5-altri-comandi) · [Prestazioni](#6-speedup-ed-efficienza) ·
 [Benchmark M07](#7-benchmark-m07) · [Roadmap](#roadmap-e-riferimenti)
 
@@ -25,7 +25,7 @@ al notebook. Esegui le celle in ordine.
 - **10** esegue i test. Cerca eventuali `Skipped` nei controlli CUDA.
 - **11a** permette di cambiare matrice, backend, blocchi e ripetizioni senza ricompilare.
 - **11d** verifica una raccolta su CPU e sulle GPU effettivamente disponibili.
-- **12** confronta più configurazioni e genera grafici, JSON e CSV. Alla prima prova lascia `RUN_SCALING = False`.
+- **12** misura anche 16 configurazioni CPU e genera grafici, JSON e CSV. `RUN_SCALING` attiva solo la campagna CUDA aggiuntiva.
 - **13** esporta i risultati. Imposta `DOWNLOAD = True` per scaricare lo ZIP.
 
 La [guida Colab](docs/colab_workflow.md) spiega come selezionare i sorgenti,
@@ -46,7 +46,7 @@ ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
 In PowerShell usa `.\build\cpu\steganocuda.exe` con Ninja oppure
 `.\build\cpu\Release\steganocuda.exe` con Visual Studio. Per il comando
 `benchmark` serve Python 3.9 o successivo, rilevato da CMake. Con Python
-la suite CPU comprende 20 test. Gli altri 19 funzionano anche senza Python.
+la suite CPU comprende 22 test. Senza Python restano disponibili 20 test.
 
 ### Come leggere il primo risultato
 
@@ -104,16 +104,17 @@ classDiagram
     FixtureService ..> StatisticsInterpreter
     BenchmarkRunner ..> IComputeBackend
     IComputeBackend <|.. CpuSerialBackend
+    IComputeBackend <|.. CpuThreadedBackend
     IComputeBackend <|.. CudaBackend
 ```
 
 Le frecce tratteggiate indicano dipendenze. Il triangolo punta all'interfaccia
-implementata dai due backend. **Tre opzioni di esecuzione corrispondono a due
-classi concrete** perché entrambe le varianti CUDA usano `CudaBackend`.
+implementata dalle tre classi concrete. Entrambe le varianti CUDA usano `CudaBackend`.
 
 | `--backend` | Dove avviene il calcolo | Strategia |
 | --- | --- | --- |
 | `cpu` o `cpu-serial` | [CpuSerialBackend](src/compute/cpu/cpu_serial_backend.cpp) | Scorre i pixel e i gruppi RS in sequenza. È il riferimento e la scelta predefinita. |
+| `cpu-threaded` | [CpuThreadedBackend](src/compute/cpu/cpu_threaded_backend.cpp) | Divide il lavoro fra thread CPU e somma i conteggi locali alla fine. Nei batch distribuisce immagini intere. |
 | `cuda-naive` | [Kernel di base](src/compute/cuda/kernels/naive.cuh) | Lavora sull'immagine intera e aggiorna direttamente i contatori globali con operazioni atomiche. |
 | `cuda-optimized` | [Kernel ottimizzati](src/compute/cuda/kernels/optimized.cuh) | Può aggregare conteggi locali, ridurre i risultati, elaborare fasce e riutilizzare i buffer. |
 
@@ -135,7 +136,7 @@ sequenceDiagram
     A->>R: run()
     R->>B: analyze_raw()
     B-->>R: Istogramma e RS
-    opt Solo se il backend è CUDA
+    opt CPU multithread o CUDA
         R->>CPU: analyze_raw() sulla stessa immagine
         CPU-->>R: Conteggi di riferimento
         R->>R: require_agreement
@@ -153,6 +154,35 @@ chi-quadro e stima RS. La CLI affida a `ReportWriter` il
 [report di esecuzione](src/io/execution_report.cpp).
 
 ## 3. Dove si divide il lavoro?
+
+### CPU multithread (M08A)
+
+Prova con 2 thread, 30 pixel e un *chunk* (porzione di lavoro) da 4 elementi.
+
+```sh
+./build/cpu/steganocuda analyze --input tests/fixtures/analysis.pgm --backend cpu-threaded --cpu-threads 2 --schedule static --chunk-size 4 --execution-output build/static.json
+```
+
+Lo [scheduler](src/execution/cpu_schedule.cpp) divide ogni fase in chunk.
+Nel file `build/static.json`, leggi `effective.stages` per vedere il lavoro
+assegnato a ciascun thread nell'ultima ripetizione.
+
+| Fase | Unità | Thread 0 | Thread 1 |
+| --- | --- | --- | --- |
+| Istogramma | 30 pixel | 16 pixel | 14 pixel |
+| RS | 6 gruppi di 4 pixel | 4 gruppi | 2 gruppi |
+
+Con `static` ciascun thread conosce i suoi chunk prima di iniziare. Ripeti
+con `--schedule dynamic` e un nuovo file di uscita. Ora chi termina un chunk
+prende il prossimo disponibile. L'ordine può cambiare, i conteggi devono
+restare identici. I sei pixel a fine riga esclusi da RS restano nell'istogramma.
+
+Per un [batch](src/application/batch_executor.cpp), `--chunk-size 2` assegna
+due **immagini** per volta. Ogni thread ne elabora una alla volta in serie.
+`--batch-size` limita il numero di immagini in memoria contemporaneamente.
+Usa `workers[].claimed_ids` per ricostruire chi ha elaborato ogni immagine.
+
+### GPU
 
 **Apri prima [launch.cpp](src/execution/launch.cpp) e poi
 [traversal.hpp](include/stegano/execution/traversal.hpp).** Il primo decide
@@ -486,6 +516,19 @@ controllo CPU, separato dalle misure sul singolo input.
 
 ## 7. Benchmark M07
 
+Per misurare la scalabilità CPU di M08A, dalla radice esegui
+
+```sh
+./build/cpu/steganocuda benchmark --config benchmarks/configs/cpu-threaded.json --output build/prova-m08a
+```
+
+In `cases.csv`, **`speedup`** confronta il codice seriale con la variante
+scelta. **`strong_scaling_speedup`** misura $S(p)=T(1)/T(p)$ con lo stesso
+codice multithread, la stessa politica e la stessa dimensione dei chunk.
+**`parallel_efficiency`** vale $E(p)=S(p)/p$. Qui $p$ conta i worker CPU
+richiesti. Con un worker si ottiene $E(1)=1$ anche se il codice seriale è più veloce.
+La [guida alle misure](benchmarks/README.md#cpu-multithread) spiega come leggere i grafici.
+
 Per confrontare più configurazioni con un solo comando, dalla radice esegui
 
 ```sh
@@ -508,17 +551,23 @@ La [guida ai benchmark](benchmarks/README.md) spiega come variare un parametro a
 
 ## Roadmap e riferimenti
 
+[M08A](docs/milestones.md#m08a-cpu-threading-and-scheduling) ha superato **22 test CPU**
+in locale e su Colab. La [verifica del 20 dicembre 2026](docs/algorithm_traceability.md#m08a-colab-validation)
+ha confermato 16 configurazioni e 160 misure. Con due worker l'analisi di una
+singola immagine ha raggiunto 1,216× rispetto alla CPU seriale. Il batch di
+sette immagini piccole è rimasto vicino alla parità. Con `MODE = "cpu"` il
+notebook esclude i test CUDA anche quando Colab assegna una GPU.
+
 La [validazione M07 su Colab](docs/algorithm_traceability.md#m07-colab-validation)
 del 18 dicembre 2026 ha superato **20 test CPU e 4 test CUDA** su una Tesla T4.
 La prova breve ha misurato cinque configurazioni e riconosciuto una richiesta
 equivalente. Per provare immagini più grandi nella stessa sessione, imposta
-`RUN_SCALING = True` e [riesegui le sezioni 12 e 13](docs/colab_workflow.md#validate-m07-on-colab).
+`RUN_SCALING = True` e [riesegui le sezioni 12 e 13](docs/colab_workflow.md#validate-m08a-on-colab).
 La scalabilità su più GPU resta da misurare. Il test `cuda.multi_gpu`
 richiede due GPU fisiche ed è stato saltato.
 
 | Prossima fase | Obiettivo |
 | --- | --- |
-| [M08A](docs/milestones.md#m08a-cpu-threading-and-scheduling) | Confrontare le politiche di assegnazione ai thread CPU. |
 | [M08B.1–M08B.7](docs/milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling) | Studiare lo scheduling statico e dinamico delle tile su una GPU, focus del [paper](docs/experiments.md#m08b-scheduling-study). |
 | [M09](docs/milestones.md#m09-final-integration) | Integrare i componenti e verificare la riproducibilità. |
 

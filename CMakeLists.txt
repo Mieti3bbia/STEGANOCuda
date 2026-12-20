@@ -32,9 +32,11 @@ endif()
 add_library(stegano_domain STATIC src/domain/image.cpp src/domain/fixture.cpp src/domain/matrix.cpp)
 target_include_directories(stegano_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
-add_library(stegano_execution STATIC src/execution/config.cpp src/execution/batch.cpp src/execution/launch.cpp
+add_library(stegano_execution STATIC src/execution/config.cpp src/execution/cpu_schedule.cpp
+                                    src/execution/batch.cpp src/execution/launch.cpp
                                     src/execution/optimization.cpp src/execution/performance.cpp)
 target_include_directories(stegano_execution PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(stegano_execution PRIVATE Threads::Threads)
 
 add_library(stegano_io STATIC
     src/io/pgm_codec.cpp
@@ -52,6 +54,7 @@ add_library(stegano_analysis STATIC
     src/application/fixture_service.cpp
     src/compute/backend_factory.cpp
     src/compute/cpu/cpu_serial_backend.cpp
+    src/compute/cpu/cpu_threaded_backend.cpp
     src/compute/cpu/fixture.cpp
     src/statistics/result_comparator.cpp
     src/statistics/statistics_interpreter.cpp
@@ -72,8 +75,11 @@ target_link_libraries(steganocuda PRIVATE stegano_io stegano_analysis)
 # and their tests available on machines with just the native toolchain.
 find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    # A Windows path supplied with -DPython3_EXECUTABLE can contain backslashes.
+    # Use forward slashes before embedding the path in a C++ string literal.
+    cmake_path(CONVERT "${Python3_EXECUTABLE}" TO_CMAKE_PATH_LIST stegano_python)
     target_compile_definitions(steganocuda PRIVATE
-        STEGANO_PYTHON="${Python3_EXECUTABLE}"
+        STEGANO_PYTHON="${stegano_python}"
         STEGANO_BENCHMARK_ENTRY="${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/run.py")
     file(GENERATE OUTPUT "$<TARGET_FILE_DIR:steganocuda>/stegano-build.txt"
         CONTENT "configuration=$<CONFIG>
@@ -140,10 +146,14 @@ add_unit(execution.performance performance stegano_analysis stegano_io)
 add_cli_test(execution execution_cli)
 add_unit(execution.batch batch stegano_analysis)
 add_cli_test(batch batch_cli)
+add_unit(execution.cpu_threaded cpu_threaded stegano_analysis)
 if(Python3_Interpreter_FOUND)
     add_test(NAME cli.benchmark COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/benchmark.py" "$<TARGET_FILE:steganocuda>")
     set_tests_properties(cli.benchmark PROPERTIES LABELS "cpu")
+    add_test(NAME cli.cpu_threaded COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/cpu_threaded.py" "$<TARGET_FILE:steganocuda>")
+    set_tests_properties(cli.cpu_threaded PROPERTIES LABELS "cpu")
 endif()
 
 if(STEGANO_ENABLE_CUDA)
