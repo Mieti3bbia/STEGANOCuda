@@ -3,6 +3,15 @@
 Git ignores generated output here. Store raw observations and run metadata
 under `benchmarks/<run-id>/`. Keep versioned inputs in [benchmarks/configs](../benchmarks/configs/).
 
+For [M09](../documents/guides/colab_workflow.md#validate-m09-on-colab), keep the
+whole diagnostics ZIP. Check it with `python scripts/evidence.py path/to/run.zip`.
+`manifest.json` lists file digests, `sources.zip` holds the build inputs and
+`commands.jsonl` records the command arguments and exit codes. The selected
+campaign directories in `export.json` each contain a matched `config.json` and
+`report.json`. Preserve external input data separately. Use the
+[replay instructions](../benchmarks/README.md#ripetere-un-benchmark-m09)
+to create a separate measurement series.
+
 For [M07](../benchmarks/README.md) keep `report.json`, `cases.csv`, `samples.csv`,
 `kernels.csv` and SVGs together. Check the host, source and binary provenance,
 case statuses, measurement scope and `omitted` count. In Colab, `export.json`

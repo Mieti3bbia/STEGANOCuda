@@ -12,6 +12,8 @@ M07 implements [the FR08 benchmark workflow](#m07-benchmark-validation).
 M07B [compares four backends on the same inputs](#m07b-colab-validation).
 M08B [distributes tiles across CUDA blocks](#m08b-validation) and
 [compares assignment policies on one T4](#m08b-colab-validation).
+[M09](#m09-validation) links the requested configuration, current build,
+measured inputs and downloadable diagnostics.
 The CPU and CUDA smoke tests cover toolchain
 and device discovery separately. Use the [source inventory](source_inventory.md)
 to identify the reviewed versions of P01–P20 and T01–T07.
@@ -38,6 +40,7 @@ identify the checks required before claiming backend equivalence.
 | UC-04, FR07 | Bounded independent jobs, stable per-image results. Specification §6.1, P15–P16 and T06 | `src/application/batch_executor.cpp`, `src/execution/batch.cpp`, `src/compute/cuda/optimized_pipeline.cuh`, `src/io/batch_report.cpp` | `execution.batch`, `cli.batch`, `cuda.batch` and `cuda.multi_gpu` |
 | UC-05, FR08 | [Single-input timing and validation](#single-input-speedup-and-work-distribution). Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.hpp`, `src/execution/performance.cpp`, `src/statistics/result_comparator.cpp`, `src/io/execution_report.cpp` | `execution.performance`, `execution.optimization`, `cli.execution`, `cli.fixture`, `cuda.optimized`. The [sweep driver](../../benchmarks/run.py) and [batch runner](../../src/application/batch_benchmark.cpp) are covered by `cli.benchmark` and notebook section 12. |
 | UC-03 and UC-05, M08B | [Tile assignment on one GPU](#m08b-validation) | `src/compute/cuda/kernels/scheduled.cuh`, `src/execution/tile_schedule.cpp`, `benchmarks/scheduling.py` | `execution.tile_schedule`, `cli.scheduling`, `cuda.tile_schedule` and notebook section 12c. |
+| UC-05, M09 | [Repeatability and validation](#m09-validation) | [Sweep](../../benchmarks/sweep.py), [driver](../../benchmarks/run.py), [archive verification](../../scripts/evidence.py) | [`cli.integration`](../../tests/integration/replay.py) and notebook sections 07, 10, 11a, 12 and 13. |
 
 ## M01 validation
 
@@ -1053,6 +1056,188 @@ block. Nsight Compute reported 24.89% achieved occupancy for
 `sm__warps_active.avg.pct_of_peak_sustained_active`. The 8 × 4 configuration
 in section 11a used partial histograms and a merge. Its achieved occupancy
 remains unmeasured. Compute Sanitizer was not requested.
+
+## M09 validation
+
+The [M09 workflow](colab_workflow.md#validate-m09-on-colab) preserves the
+algorithms and timing boundaries of the earlier milestones. The local
+validation on 21 December 2026 used Windows, CMake 3.31.6, Clang 23.1.7,
+Ninja, Python 3.13 and a Release CPU build.
+
+- All 26 CPU tests passed. `cli.integration` checked default CLI results
+  against file-driven cases, precedence, unsupported options, bounded
+  expansion, a fresh replay directory and malformed records. Changing a
+  single pixel at the original PGM path caused three mismatches and no plots.
+- The standalone notebook restored 118 build inputs to a fresh directory.
+  Windows CMake and CTest commands substituted for the Linux Bash wrappers.
+  The local test used `DOWNLOAD = False`. Run `20261221T135802Z_cfef223d037b_sq0yt9op`
+  checked the PGM with two CPU workers, two smoke campaigns with 20 samples
+  each, 160 M08A samples and 80 samples from an additional run limited to
+  four cases. The export listed 12 omitted cases in that last campaign.
+  The comparison sweep was disabled in this run. GPU scheduling was unavailable.
+- Section 13 retained incomplete diagnostics after a CSV was truncated
+  and after a matrix reset invalidated downstream results.
+- A second build from the exported `sources.zip` in an empty directory
+  reproduced the four-case request with 80 fresh samples and 12 omissions.
+  The verifier also rejected a modified copy of the metadata in the ZIP.
+- The first extended notebook attempt reported an incomplete comparison.
+  A separate CPU invocation of the unchanged `comparison.json` completed
+  all 72 requests. Run `278b5a59f9104a99a4ff32e4c71048a8` recorded 36 CPU
+  cases with 1,080 samples over 18 inputs up to 8192 × 8192. All 36 CUDA
+  cases were unavailable. Both the section 12b checker and the M09 reader
+  confirmed the saved results.
+- The final Colab notebook completed the full CPU workflow locally in
+  snapshot mode with the exported sources and the same Windows wrappers.
+  Run `20261221T151957Z_cfef223d037b_3fep1lc4` passed all 26 tests and
+  the section 13 archive check. It retained 1,280 samples including
+  1,080 in section 12b. The verifier reported no missing files or omitted
+  cases. Neither the live GitHub fetch nor the browser download was tested.
+  These local runs exercise the workflow. Use dedicated hardware runs for
+  performance claims.
+- Clang and LLD cross-compiled and linked the Linux CLI, CUDA smoke test
+  and four CUDA integration executables targeting `sm_75`. No NVIDIA device
+  was available for local execution. The [Colab T4 run](#m09-colab-cuda-validation)
+  supplies single-GPU evidence for this revision.
+
+The source ZIP SHA-256 for the standalone test was
+`cfef223d037bc4e7263fca8a5742cd50a50f728a96f235a4267f2abcac6241b8`.
+The [standalone generator](../../scripts/make_standalone.py) and the notebook
+use the same source selection and deterministic packing routine.
+
+### Compatibility with earlier evidence
+
+The earlier T4 run `20261221T092756Z_bf4d7295d7f8_b3uiv_r6` predates M09.
+Its four configuration files were supplied separately after checking
+their original SHA-256 values. The M09 reader checked 3,450 historical
+samples across smoke, CPU scheduling, comparison and GPU scheduling.
+Replaying the T4 smoke report with the current CPU build produced two
+CPU cases and four unavailable CUDA requests. The [M09 hardware run](#m09-colab-cuda-validation)
+used a separate build and measurement series.
+
+### M09 Colab CPU validation
+
+On 21 December 2026 the standalone notebook produced run
+`20261221T152905Z_cfef223d037b_8i0xogzt` on Ubuntu 24.04.5, GCC 13.3.0
+and CMake 3.31.10 in Release mode. The VM reported one Xeon core and
+two logical CPUs. The diagnostic ZIP had SHA-256
+`758effc96b6ce4291c8f4f13dc4dc64566a532e908bb8c125a3afdfb225a5f59`.
+Its `sources.zip` matched the standalone source archive above byte for byte.
+
+All 26 CPU tests passed without skips. All 19 recorded commands exited
+successfully. The [archive verifier](../../scripts/evidence.py) found
+no missing files or omitted cases. Recomputing the median, quartiles
+and IQR from the samples confirmed all 156 timing series.
+
+| Campaign | CPU cases passed | CUDA cases unavailable | CPU samples |
+| --- | ---: | ---: | ---: |
+| Smoke | 2 | 4 | 20 |
+| Smoke replay | 2 | 4 | 20 |
+| M08A CPU scheduling | 16 | 0 | 160 |
+| M07B comparison | 36 | 36 | 1,080 |
+
+The 1,280 samples include the replay. It used the same executable and
+configuration under a new run ID. The analysis and the per-image batch
+results matched the original run. Timings were measured again.
+
+The serial and threaded analyses agreed on all 18 M07B inputs. With two
+workers, static scheduling and chunks of 4,096, the first measured side
+with a speedup above 1 was 512 pixels for both distributions.
+
+| Input | 256 × 256 | 512 × 512 |
+| --- | ---: | ---: |
+| Uniform | 0.870× | 1.093× |
+| Skewed | 0.932× | 1.135× |
+
+Each ratio divides the paired serial median by the two-worker median
+for the same raster (seed 42, three warmups, 30 measured repetitions).
+The observed crossover lies between sampled sizes on this VM.
+M08A measures strong scaling separately using the one-worker baseline.
+
+With `MODE = "auto"`, the runtime reported both `nvcc` and `nvidia-smi`
+as unavailable. The notebook selected `build_cuda = false`. The archive
+supports CPU claims only. The following run used the same sources on a T4.
+
+### M09 Colab CUDA validation
+
+On 21 December 2026 the standalone notebook ran in `MODE = "cuda"` on
+one Tesla T4 with 40 SMs. The VM reported one Xeon core and two logical
+CPUs at 2.00 GHz. The Release build used Ubuntu 24.04.5, GCC 13.3.0,
+CMake 3.31.10, NVCC 13.0.88 and driver 580.82.07.
+
+| Record | Identifier |
+| --- | --- |
+| Colab run | `20261221T200752Z_cfef223d037b_uqv6v1j_` |
+| Diagnostics ZIP SHA-256 | `46320ba5520f5d9e5c7cd63f3b3ca21e17743209acd5065fbc3ca25f65c4bbab` |
+| Embedded sources SHA-256 | `cfef223d037bc4e7263fca8a5742cd50a50f728a96f235a4267f2abcac6241b8` |
+| CUDA executable SHA-256 recorded by the runner | `9a5e2e7adbf08d5ec74f51b12aa85f1c9d237db82b5ff80fe7945c0a241dab6b` |
+
+The [verifier](../../scripts/evidence.py) checked all 133 entries. The
+embedded source ZIP matched the local build inputs byte for byte. All 34
+commands succeeded. CTest passed 26 CPU and five CUDA tests, including
+`cuda.tile_schedule`. Only `cuda.multi_gpu` was skipped. Both seven-image
+batches passed. This run covers the standalone snapshot on one GPU.
+Live GitHub checkout, physical multi-GPU scaling, the optional scaling
+sweep and Compute Sanitizer were outside this run. The separate Nsight
+profile covered only the 37 × 11 regression image.
+
+| Campaign | Measured cases | Samples | Folder in the ZIP |
+| --- | ---: | ---: | --- |
+| Smoke | 5 | 50 | `m07-smoke-a5ce7586` |
+| Smoke replay | 5 | 50 | `m09-replay-bdede51a` |
+| CPU scheduling | 16 | 160 | `m08a-cpu-threaded-5c577642` |
+| Four backends | 72 | 2,160 | `m07b-comparison-ade354e0` |
+| GPU scheduling | 36 | 1,080 | `m08b-scheduling-f3cec599` |
+| **Total** | **134** | **3,500** | **No omissions** |
+
+The replay used the original configuration and binary under a new ID.
+Plans, input IDs, analyses and ordered batch results matched. Each smoke
+series identified `naive.2.1` as equivalent to `naive.1.1` and timed that
+plan once. Local CPU checks reproduced 23 distinct single-image inputs
+and the batch results, with exact integer counts and tolerance 1e-12
+for floating point values. Recomputing 776 timing series and rebuilding
+the reports reproduced all 20 CSVs and 46 SVGs byte for byte.
+
+#### GPU crossover on this T4
+
+The [M07B comparison](experiments.md#m07b-crossover-study) matched all
+four backends on 18 input rasters. Both CUDA variants first beat their
+paired serial CPU baselines at 256 × 256 and retained the lead at every
+larger sampled size. The observed transition lies between 128 and 256
+pixels per side. Each entry is a ratio of median in-memory analysis times
+including transfers, after three warm-ups and 30 measured repetitions.
+
+| Input | CUDA variant | 128² | 256² | 2048² | 8192² |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Uniform | Naive | 0.499× | 1.650× | 4.239× | 5.924× |
+| Uniform | Optimized | 0.473× | 1.980× | 21.587× | 12.223× |
+| Skewed | Naive | 0.408× | 1.356× | 3.015× | 4.419× |
+| Skewed | Optimized | 0.488× | 1.543× | 6.497× | 7.412× |
+
+For uniform 2048² the paired CPU medians differed substantially between
+the naive and optimized cases (25.656 and 40.342 ms). Compare GPU times
+directly to isolate the observed difference between implementations.
+The naive median was 6.053 ms and the optimized median was 1.869 ms,
+giving 3.239×. Dividing the two CPU-relative speedups would mix baselines.
+
+#### Dynamic scheduling on this T4
+
+In the [M08B study](experiments.md#m08b-scheduling-study) five of the
+18 dynamic configurations beat both fixed 80-block medians. Two beat
+one and eleven beat neither. For the mixed 2049 × 1027 input with 64 × 16
+tiles, claiming four tiles at a time took 0.9104 ms (Q1–Q3 0.8972–0.9255).
+The faster fixed assignment was contiguous at 1.1380 ms (1.0563–1.1770).
+That gives 1.250× or 20.0% less elapsed time. The separate one-block-per-tile
+grid took 0.9238 ms. On uniform input with the same tile shape, the fastest
+dynamic median was 0.7577 ms against 0.7217 ms for cyclic assignment.
+
+The [20 December run](#m08b-colab-validation) favored cyclic assignment
+over four-tile claims on the same mixed raster. The builds and sessions
+differ, so keep these observations separate. A consistent limitation
+across both runs was the 128 × 32 RS grid at 16 tiles per claim. Only
+nine claims could succeed for 132 tiles. The separate diagnostic launches
+left 71 of 80 blocks idle on each layout. Reconstructing the 72 assignments
+confirmed 14,874 block records. The 2,160 control samples are separate
+from the 3,500 benchmark samples.
 
 ## Boundaries for future implementation
 

@@ -31,12 +31,19 @@ in ordine. Per leggere il codice usato nella prova scegli `MOSTRA = "naive"`
 o `MOSTRA = "ottimizzato"` in **06a**.
 
 - **10** esegue i test. Cerca eventuali `Skipped` nei controlli CUDA.
-- **11a** permette di cambiare matrice, backend, blocchi e ripetizioni senza ricompilare.
+- **11a** accetta una matrice sintetica oppure un PGM. Con `MATRIX_BACKEND = "cpu-threaded"` scegli i worker in `CPU_OPTIONS`. Per CUDA scegli la geometria in `LAUNCH`.
 - **11d** verifica una raccolta su CPU e sulle GPU effettivamente disponibili.
-- **12** misura anche 16 configurazioni CPU e genera grafici, JSON e CSV. `RUN_SCALING` attiva solo la campagna CUDA aggiuntiva.
+- **12** ripete il benchmark breve con `--replay`, misura 16 configurazioni CPU e genera grafici, JSON e CSV. `EXTRA_CONFIG` aggiunge una configurazione a scelta.
 - **12b** confronta i quattro backend da 32² a 8192² pixel. Per il confronto completo scegli una GPU e `MODE = "cuda"` nella sezione 01.
 - **12c** misura lo [scheduling delle tile](#scheduling-gpu-m08b) su una GPU. Per concentrarti su M08B puoi lasciare `RUN_COMPARISON = False` in 12b.
-- **13** crea lo ZIP e avvia il download su Colab. Se il browser lo blocca, apri il pannello **File** e scarica lo ZIP dal percorso indicato nella cella. Con `DOWNLOAD = False` il file resta nel runtime.
+- **13** verifica lo ZIP e avvia il download. Se il browser lo blocca, apri **File** e scarica lo ZIP dal percorso indicato. Con `DOWNLOAD = False` il file resta nel runtime.
+
+**Come riconoscere una prova riuscita.** In `export.json` cerca `complete: true` e
+`integration_validation: passed`. Controlla `integration.tests` e
+`integration.campaigns` per vedere cosa hai effettivamente misurato.
+Con una T4 è previsto che `cuda.multi_gpu` venga saltato. Per verificare
+il file scaricato usa `python scripts/evidence.py percorso.zip` dalla stessa
+versione del progetto. [Come ripetere una prova da zero](documents/guides/colab_workflow.md#validate-m09-on-colab).
 
 La [guida Colab](documents/guides/colab_workflow.md) spiega come ripetere una prova e
 conservare i risultati. Dopo una modifica ai sorgenti, `python scripts/make_standalone.py --package`
@@ -57,7 +64,7 @@ ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
 In PowerShell usa `.\build\cpu\steganocuda.exe` con Ninja oppure
 `.\build\cpu\Release\steganocuda.exe` con Visual Studio. Per il comando
 `benchmark` serve Python 3.9 o successivo, rilevato da CMake. Con Python
-la suite CPU comprende 25 test. Senza Python restano disponibili 21 test.
+la suite CPU comprende 26 test. Senza Python restano disponibili 21 test.
 
 ### Come leggere il primo risultato
 
@@ -640,7 +647,15 @@ trasferimenti su GPU scegli [scaling.json](benchmarks/configs/scaling.json).
 Il tempo di `analyze` parte dall'immagine in memoria. Quello di `batch` include
 lettura o generazione, distribuzione del lavoro e creazione del JSON in memoria.
 M07 confronta i risultati fuori dagli intervalli cronometrati.
-La [guida ai benchmark](benchmarks/README.md) spiega come variare un parametro alla volta.
+Per ripetere le stesse richieste in una nuova cartella usa
+
+```sh
+./build/cpu/steganocuda benchmark --replay results/benchmarks/prova-01/report.json --output results/benchmarks/prova-02
+```
+
+Conserva `config.json` e `report.json` insieme. La
+[guida ai benchmark](benchmarks/README.md#ripetere-un-benchmark-m09) spiega come
+riconoscere una replica e variare un parametro alla volta.
 
 ## Roadmap e riferimenti
 
@@ -665,7 +680,7 @@ richiede due GPU fisiche ed è stato saltato.
 | Fase | Stato |
 | --- | --- |
 | [M08B.1–M08B.7](documents/guides/milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling) | [Validata su una T4](documents/guides/algorithm_traceability.md#m08b-colab-validation) con 36 configurazioni e 1.080 misure. Consulta il [protocollo per il paper](documents/guides/experiments.md#m08b-scheduling-study). |
-| [M09](documents/guides/milestones.md#m09-final-integration) | Integrare i componenti e verificare la riproducibilità. |
+| [M09](documents/guides/milestones.md#m09-final-integration) | [Validata su CPU e una Tesla T4](documents/guides/algorithm_traceability.md#m09-colab-cuda-validation) con 26 test CPU, 5 CUDA e 3.500 misure, incluso il [replay](benchmarks/README.md#ripetere-un-benchmark-m09). [Come ripetere la verifica su Colab](documents/guides/colab_workflow.md#validate-m09-on-colab). |
 
 - **Codice** · [Interfacce](include/stegano/) · [Implementazioni](src/) · [Test](tests/) · [Script di build](scripts/)
 - **Esperimenti** · [Configurazioni](benchmarks/README.md) · [Dati locali](data/README.md) · [Risultati](results/README.md)

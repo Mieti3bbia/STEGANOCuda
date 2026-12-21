@@ -208,10 +208,19 @@ Per confrontare blocchi di forma diversa a pari numero di thread, usa
 
 ```mermaid
 sequenceDiagram
-    participant D as Driver Python
+    participant U as Terminale o Colab
     participant C as CLI C++
+    participant D as Driver Python
     participant R as CPU seriale
     participant G as Backend CUDA
+    U->>C: steganocuda benchmark
+    alt Nuova prova
+        C->>D: --config FILE e opzioni
+        D->>D: Espandi i casi e applica le priorità
+    else Replica di una prova
+        C->>D: --replay DIR/report.json
+        D->>D: Verifica config.json e ricostruisci le richieste
+    end
     D->>C: Risolvi richiesta con input e limiti reali
     C-->>D: Piano per dispositivo e kernel
     alt Piano già misurato
@@ -225,10 +234,11 @@ sequenceDiagram
         end
         C-->>D: Campioni verificati o motivo dello scarto
     end
-    D->>D: Scrivi JSON, CSV e grafici
+    D-->>U: Nuova cartella con configurazione, risultati, CSV e grafici
 ```
 
-Il diagramma mostra il primo ordine. Il [runner](../src/application/benchmark_runner.hpp)
+Il diagramma segue un caso CUDA. La replica ricalcola il piano sulla GPU
+disponibile e controlla l'identità dei dati. Il [runner](../src/application/benchmark_runner.hpp)
 alterna CPU e GPU per le coppie successive. [sweep.py](sweep.py) espande il
 file. [benchmark_point.cpp](../src/cli/benchmark_point.cpp) richiama il parser
 ordinario e il pianificatore CUDA. [run.py](run.py) riconosce le equivalenze
@@ -274,6 +284,7 @@ con questa struttura. Usa `input-dir` con una tua cartella di PGM oppure
 
 | File | Contenuto |
 | --- | --- |
+| `config.json` | Copia esatta della configurazione fornita, da conservare accanto al report per il replay |
 | `report.json` | Schema `steganocuda.benchmark-report.v1`, sorgenti, compilazione, host, limiti, configurazione, richieste e loro provenienza, piani, risultati, conteggi e grafici |
 | `cases.csv` | Una riga per richiesta visitata, stato, motivo, riferimento al duplicato, tempi mediani e quartili in ms, immagini/s, pixel/s, speedup ed efficienza |
 | `samples.csv` | Un record per ripetizione verificata, con tempi host, allocazione, trasferimenti H2D e D2H, kernel e dettagli dei worker per batch |
@@ -298,6 +309,31 @@ sovrapporsi. Per i rapporti usa le mediane di `wall_ms` e `cpu_ms`.
   richiede almeno due GPU fisiche attive con impostazioni equivalenti e
   misura il riferimento sul primo dispositivo. Le efficienze dei thread
   in `kernels.csv` descrivono la distribuzione logica del lavoro.
+
+### Ripetere un benchmark (M09)
+
+Ogni cartella generata da M09 conserva il file originale `config.json` e
+un `report.json` con le opzioni da riga di comando, la loro provenienza e
+i limiti effettivi. Per provare dalla radice con una build CPU puoi eseguire
+
+```sh
+./build/cpu/steganocuda benchmark --config benchmarks/configs/cpu-threaded.json --max-cases 4 --repetitions 20 --output build/prima
+./build/cpu/steganocuda benchmark --replay build/prima/report.json --output build/replica
+```
+
+Ottieni due serie indipendenti di 80 campioni. In entrambe, i 12 casi oltre il
+limite figurano in `omitted`. Cambiano l'ID e i tempi. `replay_of` collega il
+nuovo report all'ID e allo SHA-256 del precedente. Per variare i parametri
+usa `--config`. Con `--replay` puoi indicare solo una nuova destinazione e la
+provenienza dei **sorgenti attuali** tramite `--source-sha256` e `--source-dirty`.
+
+Conserva i due JSON insieme. Il driver controlla i byte della configurazione,
+ricostruisce le richieste e interroga di nuovo l'hardware. Il replay riparte
+dal primo caso, anche se il primo tentativo era terminato per scadenza del
+tempo. Per input esterni ripristina i file sotto i percorsi originali.
+Un raster cambiato rispetto a una misura valida genera `mismatch` e il caso
+resta fuori dai grafici. Gli archivi precedenti a M09 richiedono anche il
+file di configurazione originale con lo stesso SHA-256.
 
 ### Limiti ed esiti
 

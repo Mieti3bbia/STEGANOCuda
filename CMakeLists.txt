@@ -162,6 +162,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME cli.scheduling COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/benchmark_scheduling.py" "$<TARGET_FILE:steganocuda>")
     set_tests_properties(cli.scheduling PROPERTIES LABELS "cpu")
+    add_test(NAME cli.integration COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/replay.py" "$<TARGET_FILE:steganocuda>")
+    set_tests_properties(cli.integration PROPERTIES LABELS "cpu")
 endif()
 
 if(STEGANO_ENABLE_CUDA)

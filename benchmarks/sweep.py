@@ -1,5 +1,7 @@
 """Versioned input and bounded, lazy expansion of SteganoCUDA benchmark cases."""
 
+from collections import Counter
+import hashlib
 import itertools
 import json
 import math
@@ -14,7 +16,7 @@ COMPARISON_BACKENDS = ("cpu", "cpu-threaded", "cuda-naive", "cuda-optimized")
 SEEDED = {"uniform", "binary", "skewed", "mixed"}
 BLOCK = {"threads-per-block", "warps-per-block", "block-dim"}
 GRID = {"num-blocks", "grid-dim", "grid-limit"}
-RESERVED = {"config", "output", "execution-output", "format", "phase", "source-sha256", "source-dirty", *LIMITS}
+RESERVED = {"config", "replay", "output", "execution-output", "format", "phase", "source-sha256", "source-dirty", *LIMITS}
 
 
 def unique(pairs):
@@ -273,3 +275,41 @@ def parse_config(payload, flags):
     if "scheduling" in raw:
         count = scheduling_count(raw, groups, overrides)
     return Config(raw, limits, overrides, groups, count)
+
+
+def restore_config(report, payload):
+    """Re-expand the saved request. Never take executable paths or commands from a report."""
+    if not isinstance(report, dict) or report.get("schema") != "steganocuda.benchmark-report.v1":
+        raise ValueError("expected a SteganoCUDA benchmark report")
+    if hashlib.sha256(payload).hexdigest() != report.get("config_sha256"):
+        raise ValueError("config.json differs from the original configuration")
+    overrides = report.get("overrides")
+    if not isinstance(overrides, dict) or any(not isinstance(v, str) for v in overrides.values()):
+        raise ValueError("invalid saved overrides")
+    config = parse_config(payload, overrides)
+    if (config.raw != report.get("config") or config.limits != report.get("limits")
+            or config.count != report.get("candidate_count")):
+        raise ValueError("inconsistent configuration or budgets")
+    cases, omitted = report.get("cases"), report.get("omitted")
+    if (not isinstance(cases, list) or not isinstance(omitted, dict)
+            or len(cases) > min(config.count, config.limits["max-cases"])
+            or omitted.get("count") != config.count - len(cases)
+            or not isinstance(report.get("run_id"), str) or not re.fullmatch("[0-9a-f]{32}", report["run_id"])):
+        raise ValueError("incomplete or inconsistent benchmark report")
+    # A time-limited run can have an unmeasured tail. Replay retries it under
+    # the original budgets, without treating omitted points as known results.
+    totals = Counter()
+    for saved, candidate in zip(cases, config.candidates()):
+        if not isinstance(saved, dict) or any(saved.get(k) != v for k, v in candidate.items()):
+            raise ValueError(f"saved request differs at {candidate['id']}")
+        status = saved.get("status")
+        if status not in ("passed", "duplicate", "skipped", "unsupported", "unavailable", "mismatch", "failed"):
+            raise ValueError(f"invalid saved status at {candidate['id']}")
+        if "plan" in saved and not isinstance(saved["plan"], dict):
+            raise ValueError(f"invalid saved plan at {candidate['id']}")
+        if status == "passed" and any(not isinstance(saved.get(k), dict) for k in ("plan", "measurement", "result")):
+            raise ValueError(f"missing result at {candidate['id']}")
+        totals[status] += 1
+    if report.get("totals") != dict(totals):
+        raise ValueError("inconsistent benchmark totals")
+    return config

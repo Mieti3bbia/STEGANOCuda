@@ -118,9 +118,11 @@ the hardware, build, seed, order, actual launch plans and scope in the paper.
 ## M08B scheduling study
 
 **RQ6. When does dynamic tile assignment repay its coordination cost on one GPU?**
-The [first T4 run](algorithm_traceability.md#m08b-colab-validation) includes
-all six workload and tile combinations, with the three claim sizes shown
-separately. Compare each against both fixed assignments at 80 blocks.
+The [first T4 run](algorithm_traceability.md#m08b-colab-validation) and
+the [M09 T4 run](algorithm_traceability.md#dynamic-scheduling-on-this-t4)
+cover all six workload and tile combinations. Compare each claim size
+against both fixed assignments at 80 blocks within its own run. On the
+mixed input with 64 × 16 tiles the relative ordering changed between runs.
 
 Follow the [seven stages](milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling).
 Use [scheduling.json](../../benchmarks/configs/scheduling.json) in

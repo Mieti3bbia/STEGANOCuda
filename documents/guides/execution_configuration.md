@@ -1,6 +1,6 @@
 # Execution configuration architecture
 
-**M04–M08B implementation and M09 design.** Both builds support `cpu`,
+**M04–M09 implementation.** Both builds support `cpu`,
 `cpu-serial` and `cpu-threaded`. The CUDA-enabled build supports `cuda-naive` and `cuda-optimized` on one device per worker.
 Independent [M04](algorithm_traceability.md#m04-colab-validation) and
 [M05](algorithm_traceability.md#m05-colab-validation) runs passed on one Tesla T4 each.
@@ -481,6 +481,22 @@ Use `--algorithm` to choose an existing computation. Bound the candidate prefix,
 dispatch time and estimated workload memory with `--max-cases`, `--max-seconds`
 and `--max-bytes`. The [schema and examples](../../benchmarks/README.md) specify
 how aliases and scopes combine and how the output records limited runs.
+
+### M09 replay and notebook settings
+
+The [notebooks](colab_workflow.md#validate-m09-on-colab) pass `CPU_OPTIONS`
+or `LAUNCH` as ordinary arguments for the selected 11a backend. A PGM
+supplies its own shape. Synthetic input uses the dimensions and applicable
+seed or intensity in that cell. Section 12 uses independent configuration
+files. `EXTRA_OVERRIDES` affects only `EXTRA_CONFIG`.
+
+`benchmark --replay DIR/report.json --output NEW_DIR` uses the adjacent
+`config.json` and the saved overrides. [The parser](../../benchmarks/sweep.py)
+checks the configuration digest, limits and expanded requests before the
+driver creates a new output directory. Changing parameters requires a new
+`--config` invocation. Device discovery and launch planning run again.
+`sources.zip` preserves build inputs. The benchmark records the identity
+of the new binary and the source provenance supplied for this run.
 
 ## M08A CPU scheduling
 

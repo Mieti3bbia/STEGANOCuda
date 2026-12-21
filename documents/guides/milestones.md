@@ -10,7 +10,10 @@ M08A passed CPU validation locally and on Colab. M07B passed the
 on 20 December 2026.
 M08B passed [host checks](algorithm_traceability.md#m08b-validation) and
 [single-GPU validation on a Tesla T4](algorithm_traceability.md#m08b-colab-validation).
-M09 is planned. This document refines
+M09 integrates the public CLI and both notebooks. On 21 December 2026 the
+standalone notebook passed [CPU](algorithm_traceability.md#m09-colab-cpu-validation)
+and [single-GPU validation](algorithm_traceability.md#m09-colab-cuda-validation) on Colab.
+This document refines
 [the original sequence](../specifications/SteganoCUDA_Implementation_Context.md)
 §11 using the [execution configuration architecture](execution_configuration.md)
 and the [specification](../specifications/SteganoCUDA_Project_Specification.pdf)
@@ -31,7 +34,7 @@ validated implementation are separate kinds of evidence.
 | [M08A](#m08a-cpu-threading-and-scheduling) · FR09 and FR11 | CPU threading and scheduling | 22 CPU tests passed [locally](algorithm_traceability.md#m08a-cpu-validation) and [on Colab](algorithm_traceability.md#m08a-colab-validation). All 16 CPU benchmark cases passed. |
 | [M07B](#m07b-comparative-performance) · FR08, RQ1 and RQ2 | Size, distribution and crossover | [Local CPU checks](algorithm_traceability.md#m07b-validation) and [72 cases on Colab](algorithm_traceability.md#m07b-colab-validation). All four backends agreed on 18 inputs. |
 | [M08B](#m08b-gpu-workload-distribution-and-dynamic-scheduling) · Paper focus | Static and dynamic tile assignment on one GPU | [25 CPU and five CUDA tests passed](algorithm_traceability.md#m08b-colab-validation). All 36 cases passed with 1,080 paired samples. |
-| [M09](#m09-final-integration) | CLI, notebook and documentation | Full regression matrix, replayable artifacts and explicit gaps |
+| [M09](#m09-final-integration) | CLI, notebooks and replay | [Both notebooks passed local CPU checks](algorithm_traceability.md#m09-validation). [The standalone run on a T4](algorithm_traceability.md#m09-colab-cuda-validation) passed 26 CPU and five CUDA tests. Replay reproduced all five measured smoke results. Only `cuda.multi_gpu` was skipped. |
 
 Retain the existing scientific methods and all M00–M03 regression checks.
 The serial CPU remains available without a toolkit. No AI or ML, arbitrary
@@ -311,11 +314,13 @@ Report host coverage tests separately from physical CUDA execution.
 
 ## M09 final integration
 
-Expose all implemented choices consistently in the CLI, configuration
-files and [Colab workflow](colab_workflow.md#planned-colab-acceptance).
-Verify documented defaults, precedence, incompatibilities, examples and
-replay from a clean environment. Run the full CPU regression suite and
-each available hardware suite. Account for all skipped or unsupported
-configurations, missing measurements and unresolved limitations. Preserve
-the source, environment and raw evidence for the course report and
-presentation.
+| Check | Evidence |
+| --- | --- |
+| CLI, JSON and [Colab](colab_workflow.md#validate-m09-on-colab) | The same executable resolves defaults, overrides and incompatible combinations. Section 11a selects PGM or synthetic input. Section 12 accepts an extra JSON campaign and CLI overrides. |
+| Repeatability | [Replay](../../benchmarks/README.md#ripetere-un-benchmark-m09) checks requests, budgets and available raster identities. A new measurement series links to the original report. |
+| Regression matrix | `cli.integration` exercises the public CLI. [Section 10](colab_workflow.md#colab-acceptance) checks all CPU and selected CUDA test identities. A single GPU leaves `cuda.multi_gpu` skipped. |
+| Evidence for the paper | Section 13 checks the ZIP, reports exclusions and missing metrics, and saves build inputs, environment, commands, configurations, samples and charts. Keep external data separately. |
+
+Use the [validation record](algorithm_traceability.md#m09-validation) to
+distinguish completed tests from unavailable hardware. A complete CPU archive
+supports CPU claims only.

@@ -16,7 +16,7 @@ import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sweep import parse_config
+from sweep import parse_config, restore_config, unique
 from report import Archive, INTERVALS
 from comparison import Comparison
 from scheduling import Scheduling, check_schedule
@@ -365,7 +365,14 @@ def summarize(row, payload, study=None):
 
 
 
-def execute(config, binary, archive):
+def raster_ids(row):
+    """Compare the actual pixels, including the input order for a batch."""
+    if row["requested"]["algorithm"] == "batch":
+        return [job["raster_id"] for job in row["result"]["jobs"]]
+    return [row["measurement"]["raster_id"]]
+
+
+def execute(config, binary, archive, previous=()):
     study = Comparison(config.raw["comparison"], INTERVALS) if "comparison" in config.raw else None
     if "scheduling" in config.raw:
         study = Scheduling(config)
@@ -379,17 +386,28 @@ def execute(config, binary, archive):
             reason = "max-seconds"
             break
         count += 1
+        saved = previous[count - 1] if count <= len(previous) else {}
         req = row["requested"]
         row.update(started_utc=now(), comparison="unverified", summary=None,
                    method=METHODS.get(req["algorithm"]), reason=None)
         try:
             row["plan"] = invoke(binary, req, "plan", config.limits["max-bytes"], deadline)
+            # Device limits, free memory and UUIDs may change between hosts.
+            # Compare the workload independently of those new launch choices.
+            if "plan" in saved:
+                for field in ("inputs", "experiment_id", "rate", "seed"):
+                    require(normalized(saved["plan"].get(field)) == normalized(row["plan"].get(field)),
+                            "replay input or experiment changed")
             key = row["plan_id"] = fingerprint(row, row["plan"])
             if key in resolved:
                 row.update(status="duplicate", duplicate_of=resolved[key], reason="same effective plan")
             else:
+                payload = invoke(binary, req, "measure", config.limits["max-bytes"], deadline)
+                if saved.get("status") == "passed":
+                    require(raster_ids(saved) == raster_ids(dict(payload, requested=req)),
+                            "replay raster identity changed")
+                summarize(row, payload, study)
                 resolved[key] = row["id"]
-                summarize(row, invoke(binary, req, "measure", config.limits["max-bytes"], deadline), study)
         except CaseError as error:
             row.update(status=error.status, reason=str(error))
         except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError) as error:
@@ -410,27 +428,43 @@ def main(args):
     binary = Path(shutil.which(args[0]) or args[0]).resolve(strict=True)
     flags = {}
     if len(args) % 2 != 1:
-        raise ValueError("use benchmark --config FILE --output NEW_DIR [--key value ...]")
+        raise ValueError("use benchmark (--config FILE | --replay REPORT) --output NEW_DIR")
     for name, value in zip(args[1::2], args[2::2]):
         if not name.startswith("--") or name[2:] in flags or not value or value.startswith("--"):
             raise ValueError(f"duplicate or invalid argument {name}")
         flags[name[2:]] = value
-    if not {"output", "config"} <= flags.keys():
-        raise ValueError("benchmark requires --config FILE --output NEW_DIR")
+    if "output" not in flags or ("config" in flags) == ("replay" in flags):
+        raise ValueError("benchmark requires --output NEW_DIR and either --config FILE or --replay REPORT")
     output = Path(flags.pop("output"))
-    path = Path(flags.pop("config"))
+    digest, dirty = flags.pop("source-sha256", None), flags.pop("source-dirty", None)
+    replay = flags.pop("replay", None)
+    if replay and flags:
+        raise ValueError("replay uses the saved overrides and budgets. Use --config to change them")
+    path = Path(replay).with_name("config.json") if replay else Path(flags.pop("config"))
     with path.open("rb") as stream:
         raw = stream.read(1024**2 + 1)
     if len(raw) > 1024**2:
         raise ValueError("configuration exceeds 1 MiB")
-    digest, dirty = flags.pop("source-sha256", None), flags.pop("source-dirty", None)
-    config = parse_config(raw, flags)
+    if replay:
+        original = Path(replay).read_bytes()
+        saved = json.loads(original, object_pairs_hook=unique)
+        config = restore_config(saved, raw)
+        flags = saved["overrides"]
+        replay_of = {"run_id": saved["run_id"], "report_sha256": sha(original)}
+        del original
+    else:
+        config = parse_config(raw, flags)
     header = {"schema": "steganocuda.benchmark-report.v1", "run_id": uuid4().hex, "started_utc": now(),
               "environment": provenance(binary, digest, dirty), "config": config.raw,
               "config_sha256": sha(raw), "overrides": flags, "limits": config.limits,
               "candidate_count": config.count, "working_directory": str(Path.cwd())}
+    if replay:
+        header["replay_of"] = replay_of
     with Archive(output, header) as archive:
-        code = execute(config, binary, archive)
+        # Keep the byte-exact input, including whitespace and sweep axis order.
+        with (output / "config.json").open("xb") as snapshot:
+            snapshot.write(raw)
+        code = execute(config, binary, archive, saved["cases"] if replay else ())
         print(output / "report.json", dict(archive.totals))
         return code
 

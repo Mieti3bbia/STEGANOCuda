@@ -26,6 +26,9 @@ std::string_view usage() {
         "  Batch writes consolidated JSON by default. A list uses one PGM path per line.\n"
         "  steganocuda benchmark --config FILE --output NEW_DIR [--algorithm analyze|generate|verify|batch]\n"
         "                       [--max-cases N] [--max-seconds S] [--max-bytes N] [case overrides]\n"
+        "  steganocuda benchmark --replay DIR/report.json --output NEW_DIR\n"
+        "  Keep config.json beside report.json. Replay restores the original overrides and budgets.\n"
+        "  Both forms accept --source-sha256 HEX [--source-dirty true|false] for the current snapshot.\n"
 #ifdef STEGANO_CUDA
         "  CUDA batch: [--devices ID[,ID...]] [--gpu-count N] [--images-per-device N[,N...]]\n"
         "  Device overrides use --device-ID-option, e.g. --device-1-rs-block-dim 8,4.\n"

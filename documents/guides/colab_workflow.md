@@ -34,8 +34,8 @@ Use `--check` to detect an outdated notebook. The optional `--package`
 flag creates `build/SteganoCUDA-Consegna.zip` with just the two notebooks.
 Clear the GitHub notebook's outputs before packaging.
 
-The standalone ID is the SHA-256 of a deterministic in-memory ZIP of the
-included inputs. It records `source=snapshot`, `commit=null` and `dirty=true`
+The standalone ID is the SHA-256 of the deterministic `sources.zip` saved
+with the results. It records `source=snapshot`, `commit=null` and `dirty=true`
 because it cannot certify a clean Git checkout. The GitHub ID is the selected
 commit. To reproduce the same inputs later, retain the standalone notebook
 with the results and pin the published commit in the GitHub version.
@@ -59,8 +59,8 @@ Use `git status --short --branch` and `git rev-parse HEAD` to identify a clean
 revision that is available on the selected remote branch. A local SHA cannot
 identify uncommitted changes. The [validated M03 snapshot](algorithm_traceability.md#m03-colab-validation)
 includes `generate` and `verify`. Select a revision containing those commands
-or use the matching source archive. For the current notebook follow the [M08B validation steps](#validate-m08b-on-colab).
-The [planned Colab checks](#planned-colab-acceptance) describe future work.
+or use the matching source archive. Follow the [M09 validation steps](#validate-m09-on-colab)
+for the current notebooks. Older milestone instructions describe their original snapshots.
 
 ## 2. Connect and configure
 
@@ -77,7 +77,7 @@ Run the sections in order after reviewing the settings.
 | `COMMIT_SHA` | Full 40-character commit for repeatable runs. An empty value selects the fetched branch tip. |
 | `CHECKOUT` | Source root, initially `/content/STEGANOCuda` |
 | `BUILD_ROOT`, `RESULTS_ROOT` | Separate absolute locations outside the checkout. Each run uses its own subdirectories. |
-| `MODE` | `cpu` builds CPU only. `auto` adds CUDA if nvcc works. `cuda` requires CUDA compilation as well as CPU. |
+| `MODE` | `cpu` builds CPU only. `auto` adds CUDA if nvcc works and the driver reports a GPU. `cuda` requires CUDA compilation as well as CPU. |
 | `BUILD_TYPE` | `Release` or `Debug`. Use Release for future measurements. |
 | `CUDA_ARCHITECTURES` | Optional compiler-supported list separated by semicolons. Empty selects native with a driver-visible GPU or the compiler default otherwise. |
 | `EXPORT_DIR`, `DOWNLOAD` | Optional persistent directory. Colab requests a download by default. If blocked, download the ZIP from the printed path in the Files panel. |
@@ -110,7 +110,7 @@ directory and records its source identity in `metadata.json`.
 Configure authorized authentication through Git outside the notebook.
 Never put access tokens in cells, URLs, logs or outputs. If the runtime
 cannot authenticate, manually supply an authorized source archive containing
-`CMakeLists.txt`, `scripts/`, `include/`, `src/` and `tests/`. Preserve
+`CMakeLists.txt`, `scripts/`, `include/`, `src/`, `benchmarks/` and `tests/`. Preserve
 both `.pgm` fixtures as binary and the shell scripts with LF endings.
 
 1. Record the original commit and dirty status when preparing the snapshot.
@@ -124,6 +124,78 @@ both `.pgm` fixtures as binary and the shell scripts with LF endings.
 
 Use a clean pinned checkout for measured comparisons. A dirty snapshot is
 suitable for local development and correctness checks.
+
+## Validate M09 on Colab
+
+1. Pick the standalone notebook or a GitHub revision containing
+   `scripts/evidence.py` and `tests/integration/replay.py`. Select one GPU,
+   set `MODE = "cuda"` and keep `BUILD_TYPE = "Release"`. Use **Run all**.
+   The full CPU path also works with `MODE = "cpu"`.
+   For a single GPU, check for `Driver-visible GPUs: 1` in section 03
+   and a working `nvcc` in section 04. With `MODE = "auto"` the notebook
+   can [complete a CPU-only run](algorithm_traceability.md#m09-colab-cpu-validation)
+   when `nvcc` is unavailable. If `metadata.json` shows `build_cuda: false`,
+   keep that ZIP for CPU results. To validate CUDA, select a GPU runtime,
+   set `MODE = "cuda"` in section 01 and rerun the notebook from the start.
+2. In section 10 expect 26 CPU passes. On a single GPU expect five
+   additional passes and a skip for `cuda.multi_gpu`. A missing required
+   CUDA test leaves the run unverified. Section 07 resets the run ID.
+3. Keep the 11a defaults for the three-backend check. To study a specific
+   image instead, set `MATRIX_PGM = "tests/fixtures/analysis.pgm"`. To
+   investigate CPU chunks, set `MATRIX_BACKEND = "cpu-threaded"` and adjust
+   `CPU_OPTIONS`. Repeat 11a through 13 after a change. The PGM supplies
+   its dimensions. `matrix.json` records the options and raster identity.
+4. Section 12 measures the smoke cases twice, first from the configuration
+   and then by replaying the saved request. They get separate run IDs.
+   On one GPU expect five measured cases and one duplicate in each series.
+   On CPU expect two measured cases and four unavailable. The 16 M08A
+   cases run in either mode. `EXTRA_CONFIG` and `EXTRA_OVERRIDES` add an
+   independent campaign. The optional scaling sweep remains off by default.
+5. Leave `RUN_COMPARISON` and `RUN_SCHEDULING` enabled for the full check.
+   With CUDA, section 12b measures 72 cases and 12c measures 36. With
+   CPU only, 12b measures 36 and identifies the other 36 as unavailable.
+   Section 12c requires one tested GPU. A disabled study is `not_requested`.
+6. Save the ZIP from 13. Check `complete`, `missing` and `integration_validation`
+   in `export.json`. Under `integration.campaigns` check `exceptions`, `omitted`,
+   `speedup_status` and `scaling_status`. The profiler and sanitizer have
+   separate statuses in `occupancy.json` and `m05-agreement.json` when applicable.
+   Each successful benchmark entry in `commands.jsonl` records the SHA-256
+   of its report to detect a file copied from another invocation.
+   Keep incomplete diagnostics for troubleshooting. A completed workflow
+   can include unavailable hardware and explicitly disabled studies.
+
+### Check and replay a downloaded run
+
+From the matching local project run `python scripts/evidence.py run.zip`.
+The verifier reads the archive in place. It checks the file inventory,
+byte counts, SHA-256 digests, test results, configuration expansion, case
+coverage, sample order and timing ratios. An incomplete archive exits with
+an error. The manifest checks consistency within the archive. Keep a
+separate trusted copy of the source ID for provenance.
+
+To reproduce a trusted run without Git, use a fresh directory on Linux
+containing your `run.zip` and the following commands. This example rebuilds
+the CPU version. For a CUDA run replace both `--cpu` options with `--cuda`,
+specify `--cuda-architectures native` on the build command and select
+`./build/cuda/steganocuda`.
+
+```sh
+python3 -m zipfile -e run.zip evidence
+python3 -m zipfile -e evidence/sources.zip project
+cd project
+bash scripts/build.sh --cpu --release
+bash scripts/run_tests.sh --cpu --release
+folder=$(python3 -c 'import json; print(json.load(open("../evidence/export.json"))["benchmark_folder"])')
+digest=$(python3 -c 'import hashlib; print(hashlib.sha256(open("../evidence/sources.zip", "rb").read()).hexdigest())')
+./build/cpu/steganocuda benchmark --replay "../evidence/$folder/report.json" --output build/replayed --source-sha256 "$digest"
+```
+
+Use `cpu_threaded_folder`, `comparison_folder` or `scheduling_folder` to select
+another recorded experiment. Recreate external input files and paths before
+replay. `commands.jsonl` is a record of the original arguments, working
+directory and exit codes. Commands can reference temporary paths in the old
+runtime. [Replay](../../benchmarks/README.md#ripetere-un-benchmark-m09) uses
+the current executable and replans on the current hardware.
 
 ## Validate M08B on Colab
 
@@ -160,7 +232,7 @@ creates new directories and requires a fresh build and tests.
 
 ## Validate M07B on Colab
 
-The current [M08B workflow](#validate-m08b-on-colab) retains the M07B
+The current [M09 workflow](#validate-m09-on-colab) retains the M07B
 study in 12b. Enable `RUN_COMPARISON` and run 12c with
 `RUN_SCHEDULING = False` to focus on M07B. The following test counts
 refer to the original M07B revision and matching source archive. The
@@ -598,7 +670,7 @@ recorded SHA, rerun environment discovery, rebuild and retest. Check the
 new hardware before comparing any measurements. Never reuse Windows binaries
 or another runtime's build cache.
 
-## Planned Colab acceptance
+## Colab acceptance
 
 Sections 11–12c cover single-device execution, batches, CPU scheduling,
 comparative benchmarks and GPU tile scheduling. Colab supplies settings
@@ -607,7 +679,7 @@ to the same public CLI as a terminal. C++ and CUDA perform the numerical work.
 | Notebook section | First stage | Evidence required |
 | --- | --- | --- |
 | Hardware discovery | M04 | Record visible runtime IDs, physical identities where available, model, capabilities, driver, runtime, toolkit, compiler and actual compiled targets. Discover fresh values after a runtime change. |
-| Execution and backend | M04 | Select serial CPU, naive or optimized CUDA, one device and independent per-kernel geometry. Keep build mode and requested compute backend separate. |
+| Execution and backend | M04 | Select serial or threaded CPU, naive or optimized CUDA, one device and independent per-kernel geometry. Keep build mode and requested compute backend separate. |
 | Matrix workload | M04 | Choose a PGM or synthetic dimensions, distribution and applicable seed. Preserve the raster identity for the comparison. |
 | Single configuration | M04 | Print the exact command and record requested and effective values. A changed launch shape requires no rebuild. |
 | Numerical comparison | M04 | Run CPU and CUDA on identical inputs. Save exact integer comparisons, floating differences, statuses and negative cases. A skipped device test cannot count as a pass. |

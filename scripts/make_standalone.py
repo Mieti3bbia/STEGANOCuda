@@ -4,10 +4,11 @@ import argparse
 import ast
 import hashlib
 import inspect
-import io
 import json
 from pathlib import Path
 import zipfile
+
+from evidence import pack_sources, read_inputs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,48 +16,6 @@ NOTEBOOKS = ROOT / "notebooks"
 TEMPLATE = NOTEBOOKS / "SteganoCUDA_Colab.ipynb"
 OUTPUT = NOTEBOOKS / "SteganoCUDA_Standalone.ipynb"
 DELIVERY = ROOT / "build" / "SteganoCUDA-Consegna.zip"
-
-# Include only the runtime inputs. In particular, never bundle the checkout,
-# build products, user datasets, course material or previously captured results.
-INPUTS = {
-    "include": {".hpp"},
-    "src": {".cpp", ".cu", ".cuh", ".hpp"},
-    "scripts": {".sh"},
-    "benchmarks": {".py"},
-    "benchmarks/configs": {".json"},
-    "tests": {".cpp", ".cu", ".hpp", ".cmake", ".py"},
-    "tests/fixtures": {".pgm"},
-}
-
-
-def read_inputs():
-    files = [ROOT / "CMakeLists.txt"]
-    for folder, extensions in INPUTS.items():
-        files.extend(p for p in (ROOT / folder).rglob("*")
-                     if p.is_file() and p.suffix in extensions)
-    sources = {}
-    for path in sorted(files):
-        if path.is_symlink() or ROOT not in path.resolve().parents:
-            raise ValueError(f"Unexpected source location: {path}")
-        data = path.read_bytes()
-        if path.suffix != ".pgm":
-            data = data.replace(b"\r\n", b"\n")
-        sources[path.relative_to(ROOT).as_posix()] = data
-    return sources
-
-
-def pack_sources(sources):
-    # Nomi ordinati, data ZIP fissa e nessuna compressione. Lo stesso contenuto
-    # produce lo stesso identificativo su Windows e Linux.
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        for name, data in sorted(sources.items()):
-            entry = zipfile.ZipInfo(name)
-            entry.create_system = 3
-            entry.external_attr = 0o100644 << 16
-            archive.writestr(entry, data)
-    return buffer.getvalue()
-
 
 def cell(name, source, kind="code"):
     item = {"cell_type": kind, "id": name, "metadata": {}, "source": source.strip().splitlines(True)}
