@@ -34,7 +34,7 @@ effettivi prima di attribuire un effetto a un singolo parametro.
 
 ## Scheduling GPU (M08B)
 
-La [sezione 12c di Colab](../docs/colab_workflow.md#validate-m08b-on-colab)
+La [sezione 12c di Colab](../documents/guides/colab_workflow.md#validate-m08b-on-colab)
 e il seguente comando eseguono lo stesso studio.
 
 ```sh
@@ -81,7 +81,7 @@ variare di `chunk`. Per studiare la dimensione delle tile fissa invece K.
 La conferma dello studio è `scheduling.status = passed` nel report. Se una
 baseline manca, il rapporto corrispondente resta vuoto. La configurazione
 richiede CUDA. Con la sola CPU i casi sono `unavailable`. Per provare un
-solo caso consulta [le opzioni CLI](../docs/execution_configuration.md#m08b-gpu-tile-scheduling).
+solo caso consulta [le opzioni CLI](../documents/guides/execution_configuration.md#m08b-gpu-tile-scheduling).
 
 ## Confronto M07B
 
@@ -145,7 +145,7 @@ In questa modalità dedicata ad `analyze` puoi variare da CLI i limiti,
 `--warmup` e `--repetitions`. Per studiare varie politiche di lancio usa
 il normale `sweep` del [benchmark esteso](configs/scaling.json). Conserva
 gli ID della prova e la configurazione originale come descritto nel
-[protocollo](../docs/experiments.md#m07b-crossover-study).
+[protocollo](../documents/guides/experiments.md#m07b-crossover-study).
 
 ## Costruire un esperimento
 
@@ -181,7 +181,7 @@ Per confrontare blocchi di forma diversa a pari numero di thread, usa
 - `schema` e un array `cases` non vuoto sono obbligatori. Ogni caso ha un
   `id` univoco di 1–60 lettere ASCII, cifre, trattini o underscore.
   `options` contiene valori fissi. Senza `sweep` si ottiene un caso esplicito.
-- I parametri usano i nomi della [CLI](../docs/execution_configuration.md)
+- I parametri usano i nomi della [CLI](../documents/guides/execution_configuration.md)
   senza `--`. I valori sono stringhe o numeri. I percorsi sono relativi alla
   directory di esecuzione. Le voci di `input-list` sono relative alla lista.
 - `sweep` contiene array di alternative. Il prodotto cartesiano varia per

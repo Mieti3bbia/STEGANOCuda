@@ -1,8 +1,8 @@
 # Experimental protocol
 
-**M07 provides [controlled sweeps](../benchmarks/README.md).** Use repeated
+**M07 provides [controlled sweeps](../../benchmarks/README.md).** Use repeated
 single-image or batch measurements. Build checks and lecture timings are excluded from
-the research data. The [project specification](../Documents/SteganoCUDA_Project_Specification.pdf)
+the research data. The [project specification](../specifications/SteganoCUDA_Project_Specification.pdf)
 defines the research questions and proposed experiments on pp. 2 and 9.
 
 The [M03 controlled trials](algorithm_traceability.md#m03-controlled-experiments)
@@ -39,7 +39,7 @@ across GPUs, JPEG and DCT remain extensions.
 
 ## M06 batch timing
 
-Section 11d of the [notebook](../notebooks/SteganoCUDA_Colab.ipynb) checks
+Section 11d of the [notebook](../../notebooks/SteganoCUDA_Colab.ipynb) checks
 one fixed collection on CPU, one available GPU and, when supported, multiple
 physical GPUs. Use the same ordered collection and contiguous policy while
 varying the number of devices. Keep the
@@ -58,13 +58,13 @@ physical scaling unavailable.
 
 ## M08A CPU study
 
-Use the [CPU sweep](../benchmarks/configs/cpu-threaded.json) to compare
+Use the [CPU sweep](../../benchmarks/configs/cpu-threaded.json) to compare
 static and dynamic assignment with identical workloads. For mixed sizes,
 use a fixed ordered PGM list. Repeat with the largest inputs clustered and
 interleaved, retaining order within each comparison. Report the logical CPU
 limit and physical core count separately from the software worker count p.
 
-Use the same [timing scope](../benchmarks/README.md#cpu-multithread) throughout.
+Use the same [timing scope](../../benchmarks/README.md#cpu-multithread) throughout.
 For each candidate the runner times the serial implementation, a one-worker
 run of that same policy and the p-worker run. It alternates order and checks
 integer counts, fixture bytes or individual batch results outside timing.
@@ -81,7 +81,7 @@ trace, per-worker counters, thread creation and joins are part of the measured c
 
 ## M07B crossover study
 
-For RQ1 and RQ2 use [comparison.json](../benchmarks/configs/comparison.json)
+For RQ1 and RQ2 use [comparison.json](../../benchmarks/configs/comparison.json)
 in a single Release build. Section [12b on Colab](colab_workflow.md#validate-m07b-on-colab)
 compares the four implementations on one host. The launcher rotates their
 order across inputs. Each series discards three warm-ups and records 30
@@ -109,7 +109,7 @@ check drift between cases. The separate kernel ratio divides CUDA event
 medians and cannot establish the host crossover.
 
 Report neighboring sampled sizes bracketing each transition across 1×.
-The [tables and plots](../benchmarks/README.md#confronto-m07b) keep reversals
+The [tables and plots](../../benchmarks/README.md#confronto-m07b) keep reversals
 and exact ties. A lead through the last two or more sampled sizes is
 descriptive. It gives no guarantee beyond the tested range. Inspect quartiles
 and repeat the sweep with intermediate sides near a transition. Include
@@ -123,7 +123,7 @@ all six workload and tile combinations, with the three claim sizes shown
 separately. Compare each against both fixed assignments at 80 blocks.
 
 Follow the [seven stages](milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling).
-Use [scheduling.json](../benchmarks/configs/scheduling.json) in
+Use [scheduling.json](../../benchmarks/configs/scheduling.json) in
 [Colab 12c](colab_workflow.md#validate-m08b-on-colab). A complete run has
 3 layouts × 2 tile shapes × (3 fixed policies + 3 dynamic claim sizes).
 Each case uses 3 warm-ups and 30 paired CPU/GPU samples. The GPU runs
@@ -209,7 +209,7 @@ same number of threads but a different shape and remains a separate point.
 1. Use a clean, pinned revision on one Colab host for all compared CPU and GPU
    runs. Build Release binaries with equivalent optimizations and record the
    build flags. Restart the comparison if the host changes.
-2. Select a versioned configuration in [benchmarks/configs/](../benchmarks/configs/).
+2. Select a versioned configuration in [benchmarks/configs/](../../benchmarks/configs/).
    Record algorithm versions, workload order, seeds, image identities and
    hashes, dimensions, distributions, batch size, device IDs, block geometry,
    thread counts and scheduling choices.
@@ -243,7 +243,7 @@ be added to obtain elapsed time.
 
 ### Current single-input measurements
 
-The [runner](../src/application/benchmark_runner.hpp) uses one process and
+The [runner](../../src/application/benchmark_runner.hpp) uses one process and
 one backend instance per implementation. The resident image, configuration,
 trial seed and shared host interpretation are identical for each pair.
 It alternates CPU-first and CUDA-first, starting with CPU for the first
@@ -257,7 +257,7 @@ Buffer reuse follows the selected policy, including across warmups.
 
 The CLI validates every pair, including warmups, by exact agreement on
 counts or generated pixels. A failed comparison aborts publication.
-The [summary](../src/execution/performance.cpp) retains both series in
+The [summary](../../src/execution/performance.cpp) retains both series in
 acquisition order. Quantiles interpolate linearly at zero-based index
 `(n - 1) q`. IQR is Q3 minus Q1. Speedup divides median CPU time by
 median CUDA time and retains slowdowns. Zero medians prevent division.
@@ -268,7 +268,7 @@ provides the first paired samples. Each CUDA backend has its own CPU series.
 
 ### M07 batch measurements
 
-The [batch runner](../src/application/batch_benchmark.cpp) alternates CPU
+The [batch runner](../../src/application/batch_benchmark.cpp) alternates CPU
 and target order. It reads or generates the same images for each pipeline,
 starts fresh workers and serializes the result to memory. This includes
 worker and workspace setup. The timer stops before checking paired raster
@@ -290,7 +290,7 @@ pipeline time for speedup, including in overlapping runs.
   launched threads. Load balance efficiency divides mean items per launched
   thread by the largest assignment. Both count logical items, ignoring
   differences in instruction count, memory contention and synchronization.
-  Neither indicates measured SM utilization. See the [worked example](../README.md#6-speedup-ed-efficienza).
+  Neither indicates measured SM utilization. See the [worked example](../../README.md#6-speedup-ed-efficienza).
 - Strong scaling is single-GPU time divided by time on p GPUs for the same
   workload. Efficiency is that ratio divided by p. For weak scaling hold the
   work per GPU constant and report total work and wall time.

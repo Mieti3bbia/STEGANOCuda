@@ -5,17 +5,20 @@
 
 namespace stegano::compute::gpu::tiles {
 
-// Same planner and residency query as M05, using the actual scheduled
-// functions. Reserve one 64-bit ticket counter per kernel on every call.
+// M08B · Dopo i contatori di istogramma e RS riserviamo due contatori a 64 bit. Ognuno
+// rappresenta la prossima prenotazione di un kernel. Questo separa la coda dei pixel dalla coda
+// dei gruppi RS.
 constexpr auto header = sizeof(AnalysisCounters) + 2 * sizeof(Count);
 
 inline std::uint64_t scratch_bytes(const Launch& p) {
-    // One attempts counter per block, one owner per tile and a collision flag.
-    // The control kernel subsequently reuses the per-block region.
+    // La diagnosi richiede un contatore per blocco, un proprietario per tile e un flag di
+    // collisione. Il controllo riutilizza la prima regione.
     return checked_sum(checked_product(p.blocks, sizeof(Count), "attempt counters"),
                        checked_product(p.mapping.tiles() + 1, sizeof(unsigned), "tile owners"), "trace");
 }
 
+// Il planner interroga CUDA sulle funzioni effettivamente impiegate da M08B. La diagnosi esegue
+// un kernel per volta e può riusare la stessa area ausiliaria per entrambi.
 inline std::uint64_t prepare(const ExecutionConfig& config, DeviceRun& run,
                              std::size_t width, std::size_t height, bool diagnostics) {
     run.memory = config.memory;
@@ -43,6 +46,8 @@ inline void launch(const Launch& p, scheduled::Queue queue, Pixel* pixels, Count
     check(cudaGetLastError(), name(p.kernel));
 }
 
+// Percorso cronometrato. Copiamo l'immagine una sola volta e lanciamo istogramma e RS in
+// sequenza. Nessuna tabella dei proprietari nel percorso misurato.
 inline AnalysisCounters execute(const domain::Image& image, const ExecutionConfig& config,
                                 DeviceRun& run, Workspace& workspace) try {
     const auto bytes = prepare(config, run, image.width(), image.height(), false);
@@ -55,7 +60,7 @@ inline AnalysisCounters execute(const domain::Image& image, const ExecutionConfi
     slot.events.mark(upload_begin);
     check(cudaMemcpy(pixels, image.pixels().data(), image.pixels().size(), cudaMemcpyHostToDevice), "upload tiles");
     slot.events.mark(upload_end);
-    // Reset both queues even when a workspace is reused across repetitions.
+    // Azzeriamo contatori e code a ogni ripetizione, anche se la memoria è stata riutilizzata.
     check(cudaMemset(slot.device, 0, header), "reset tile counters");
     slot.events.mark(kernels_begin);
     for (const auto& p : run.launches) {
@@ -83,8 +88,37 @@ inline void download(T* dst, const T* src, std::size_t n) {
     check(cudaMemcpy(dst, src, n * sizeof(T), cudaMemcpyDeviceToHost), "download tile diagnostics");
 }
 
-// Invoked only after the last timed result. Validate the output of the
-// traced computation too. Its assignment describes this invocation alone.
+// Controllo M08B senza letture dei pixel. Riusa la memoria dei tentativi
+// ormai copiata su host. Il cronometro include solo il lancio di controllo.
+// Il checksum 1 + ... + n si verifica fuori dall'intervallo, anche nel warmup.
+inline void measure_control(const Launch& p, Count* ticket, Count* attempts, std::vector<Count>& calls,
+                            Events& events, unsigned warmup, unsigned repeats, TileTrace& trace) {
+    const auto n = p.mapping.tiles();
+    scheduled::Queue control{p.tuning.schedule, p.tuning.tiles_per_claim, ticket};
+    cudaFuncAttributes attrs{};
+    check(cudaFuncGetAttributes(&attrs, scheduled::control), "control limits");
+    if (p.dynamic_bytes > static_cast<unsigned>(attrs.maxDynamicSharedSizeBytes)) {
+        check(cudaFuncSetAttribute(scheduled::control, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                   static_cast<int>(p.dynamic_bytes)), "control shared memory opt-in");
+    }
+    for (unsigned i = 0; i < warmup + repeats; ++i) {
+        check(cudaMemset(ticket, 0, sizeof(Count)), "reset control queue");
+        events.mark(kernels_begin);
+        scheduled::control<<<dimensions(p.grid), dimensions(p.block), p.dynamic_bytes>>>(p.mapping, control, attempts);
+        check(cudaGetLastError(), "tile control");
+        events.mark(kernels_end);
+        const auto ms = events.kernel_duration();
+        if (i >= warmup) trace.control_ms.push_back(ms);
+        download(calls.data(), attempts, calls.size());
+        Count sum = 0;
+        for (auto value : calls) sum += value;
+        if (sum != n * (n + 1) / 2) throw std::runtime_error("tile control checksum mismatch");
+    }
+}
+
+// Dopo l'ultima misura ripetiamo l'analisi registrando la proprietà delle tile. Con lo
+// scheduling dinamico blocchi diversi possono vincere le prenotazioni. La mappa descrive quindi
+// esclusivamente questa ripetizione, di cui controlliamo anche i risultati.
 inline AnalysisCounters diagnose(const domain::Image& image, DeviceRun& run, unsigned warmup, unsigned repeats) {
     Slot slot;
     const auto scratch = std::max(scratch_bytes(run.launches[0]), scratch_bytes(run.launches[1]));
@@ -114,32 +148,16 @@ inline AnalysisCounters diagnose(const domain::Image& image, DeviceRun& run, uns
         download(&tickets, ticket, 1);
         download(ids.data(), owners, ids.size());
         download(calls.data(), attempts, calls.size());
+        // La collisione rileva le visite multiple. Uno zero residuo indica una tile saltata.
+        // Convertiamo infine gli ID salvati in GPU nella numerazione dei blocchi a partire da
+        // zero.
         if (collision) throw std::runtime_error("duplicate CUDA tile visit");
         for (auto& owner : ids) {
             if (!owner) throw std::runtime_error("missing CUDA tile visit");
             --owner;
         }
         auto trace = verify_tiles(p, std::move(ids), {calls.begin(), calls.end()}, tickets);
-        scheduled::Queue control{q.policy, q.chunk, ticket};
-        cudaFuncAttributes attrs{};
-        check(cudaFuncGetAttributes(&attrs, scheduled::control), "control limits");
-        if (p.dynamic_bytes > static_cast<unsigned>(attrs.maxDynamicSharedSizeBytes)) {
-            check(cudaFuncSetAttribute(scheduled::control, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                       static_cast<int>(p.dynamic_bytes)), "control shared memory opt-in");
-        }
-        for (unsigned i = 0; i < warmup + repeats; ++i) {
-            check(cudaMemset(ticket, 0, sizeof(Count)), "reset control queue");
-            slot.events.mark(kernels_begin);
-            scheduled::control<<<dimensions(p.grid), dimensions(p.block), p.dynamic_bytes>>>(p.mapping, control, attempts);
-            check(cudaGetLastError(), "tile control");
-            slot.events.mark(kernels_end);
-            const auto ms = slot.events.kernel_duration();
-            if (i >= warmup) trace.control_ms.push_back(ms);
-            download(calls.data(), attempts, calls.size());
-            Count sum = 0;
-            for (auto value : calls) sum += value;
-            if (sum != n * (n + 1) / 2) throw std::runtime_error("tile control checksum mismatch");
-        }
+        measure_control(p, ticket, attempts, calls, slot.events, warmup, repeats, trace);
         run.tile_traces.push_back(std::move(trace));
     }
     download(slot.counters.data(), out, slot.counters.size());

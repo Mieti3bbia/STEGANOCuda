@@ -1,14 +1,12 @@
 #include "stegano/compute/compute_backend.hpp"
 #include "../trial_map.hpp"
+#include "operations.hpp"
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <utility>
 
 namespace stegano::compute {
-
-void observe_group(const std::uint8_t* pixels, domain::RsCounts& rs);
 
 namespace {
 
@@ -82,8 +80,7 @@ public:
         begin();
         const auto& pixels = image.pixels();
         const auto width = image.width();
-        if (pixels.size() != Image::checked_pixel_count(width, image.height()))
-            throw std::invalid_argument("incomplete image for analysis");
+        cpu::validate_image(image);
 
         std::vector<Local<RawAnalysis>> local(run_.config.threads);
         run_.local_bytes = local.size() * sizeof(local.front());
@@ -103,7 +100,7 @@ public:
                 const auto col = first % columns;
                 const auto n = std::min(columns - col, end - first);
                 const auto* row = pixels.data() + (first / columns) * width + col * stride;
-                for (std::size_t i = 0; i < n; ++i) observe_group(row + stride * i, rs);
+                for (std::size_t i = 0; i < n; ++i) cpu::observe_group(row + stride * i, rs);
                 first += n;
             }
         });
@@ -131,8 +128,7 @@ public:
         begin();
         const auto& original = cover.pixels();
         const auto& observed = test.pixels();
-        if (cover.width() != test.width() || cover.height() != test.height() || original.size() != observed.size())
-            throw std::invalid_argument("incompatible image dimensions");
+        cpu::validate_pair(cover, test);
         const auto decisions = trial_map(cover, config);
         std::vector<Local<RawFidelity>> local(run_.config.threads);
         run_.local_bytes = local.size() * sizeof(local.front());
@@ -141,12 +137,7 @@ public:
             auto& raw = local[w].counts;
             for (auto i = first; i < end; ++i) {
                 const auto sample = expected(original[i], decisions[i]);
-                if (decisions[i] != 2 && ((observed[i] ^ sample) & 1)) ++raw.bit_errors;
-                if (observed[i] != sample) ++raw.unexpected_pixels;
-                const auto delta = static_cast<unsigned>(std::abs(original[i] - observed[i]));
-                if (delta) ++raw.changed_pixels;
-                raw.squared_error_sum += delta * delta;
-                raw.max_abs_difference = std::max(raw.max_abs_difference, delta);
+                cpu::record_sample(raw, original[i], observed[i], sample, decisions[i] != 2);
             }
         });
         RawFidelity result;

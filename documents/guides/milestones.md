@@ -3,7 +3,7 @@
 **M04 and M05 passed independent single-GPU validation on 17 December 2026.**
 M06 [passed CPU and single-GPU validation](algorithm_traceability.md#m06-colab-validation)
 on 18 December 2026. Execution on two physical GPUs remains unverified.
-M07 implements [bounded sweeps](../benchmarks/README.md). The smoke benchmark
+M07 implements [bounded sweeps](../../benchmarks/README.md). The smoke benchmark
 passed on CPU and one Tesla T4. The extended scaling experiment remains open.
 M08A passed CPU validation locally and on Colab. M07B passed the
 [four-backend comparison on a Tesla T4](algorithm_traceability.md#m07b-colab-validation)
@@ -11,9 +11,9 @@ on 20 December 2026.
 M08B passed [host checks](algorithm_traceability.md#m08b-validation) and
 [single-GPU validation on a Tesla T4](algorithm_traceability.md#m08b-colab-validation).
 M09 is planned. This document refines
-[the original sequence](../Documents/SteganoCUDA_Implementation_Context.md)
+[the original sequence](../specifications/SteganoCUDA_Implementation_Context.md)
 §11 using the [execution configuration architecture](execution_configuration.md)
-and the [specification](../Documents/SteganoCUDA_Project_Specification.pdf)
+and the [specification](../specifications/SteganoCUDA_Project_Specification.pdf)
 pp. 6–9. A design, a successful build, a device discovery check and a
 validated implementation are separate kinds of evidence.
 
@@ -195,7 +195,7 @@ arithmetic and recorded slowdowns. Full parameter sweeps follow in M07.
 matched the serial reference. Concurrent execution on distinct physical GPUs
 remains unverified. See the [batch controls](execution_configuration.md#m06-image-batches)
 and [Colab checks](colab_workflow.md#validate-m06-on-colab).
-[Lecture 10–11, slide 37](../References/Lectures%20Slides/Lecture%2010-11.pdf#page=37)
+[Lecture 10–11, slide 37](../references/Lectures%20Slides/Lecture%2010-11.pdf#page=37)
 requires multi-GPU code even when Colab exposes only one GPU. M06 distributes
 whole images across devices. Scheduling tiles within one GPU is a separate
 experiment.
@@ -231,7 +231,7 @@ leaves physical validation pending without blocking M07 on available devices.
 
 ## M07 benchmarking
 
-The [benchmark command](../benchmarks/README.md) supports explicit cases,
+The [benchmark command](../../benchmarks/README.md) supports explicit cases,
 lazy products and CSV, JSON and SVG output. See [CPU coverage and single-GPU results](algorithm_traceability.md#m07-benchmark-validation).
 
 The [M08B scheduling study](experiments.md#m08b-scheduling-study) uses the same
@@ -290,7 +290,7 @@ timers and M08A CPU backend. Check the following before using data in the paper.
 
 **Research priority.** M06 assigns images to devices. M08B assigns
 tiles of one image to CUDA blocks on one device for histogram and RS.
-The [36-case experiment](../benchmarks/configs/scheduling.json) ran on
+The [36-case experiment](../../benchmarks/configs/scheduling.json) ran on
 one Tesla T4 on 20 December 2026. The [verified results](algorithm_traceability.md#m08b-colab-validation)
 cover all seven stages. Repeat [Colab 12c](colab_workflow.md#validate-m08b-on-colab)
 across sessions and seeds before generalizing the observed differences.

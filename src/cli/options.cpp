@@ -96,14 +96,14 @@ execution::Options read_flags(int argc, char** argv) {
     return options;
 }
 
-namespace {
-
-std::string take(execution::Options& flags, const char* key, bool required = false) {
+std::string take(execution::Options& flags, const char* key, bool required) {
     auto node = flags.extract(key);
     if (!node.empty()) return std::move(node.mapped());
     if (required) throw std::invalid_argument(std::string("missing ") + key);
     return {};
 }
+
+namespace {
 
 domain::MatrixConfig parse_matrix(execution::Options& flags) {
     if (flags.count("--input")) throw std::invalid_argument("select one image source");
@@ -156,23 +156,29 @@ void parse_batch(execution::Options& flags, Options& opts, std::size_t job_limit
     opts.batch = execution::plan_batch(std::move(flags), opts.jobs.size(), devices);
 }
 
-// No timing request and an explicit single run both bypass the measurement
-// loop. Only the latter may have an execution record with performance: null.
-std::optional<execution::Performance> parse_timing(execution::Options& flags, const Options& opts) {
-    const auto repetitions = take(flags, "--repetitions");
-    const auto warmup = take(flags, "--warmup");
-    if (opts.execution_output.empty() && repetitions.empty() && warmup.empty()) return std::nullopt;
-
+// A sweep must supply both counts. Only a direct CLI call may request one
+// diagnostic launch, with no warmup or statistical summary.
+execution::Performance read_timing(execution::Options& flags, bool sweep) {
     execution::Performance policy;
+    const auto repetitions = take(flags, "--repetitions", sweep);
     if (!repetitions.empty()) {
         policy.repetitions = static_cast<unsigned>(unsigned_value(repetitions, "--repetitions", 1000));
     }
-    if (policy.repetitions == 1) {
+    const auto warmup = take(flags, "--warmup", sweep);
+    if (!sweep && policy.repetitions == 1) {
         if (!warmup.empty()) throw std::invalid_argument("single run excludes --warmup");
-        return std::nullopt;
+        return policy;
     }
     if (!warmup.empty()) policy.warmup = static_cast<unsigned>(unsigned_value(warmup, "--warmup", 100));
     policy.validate();
+    return policy;
+}
+
+std::optional<execution::Performance> parse_timing(execution::Options& flags, const Options& opts) {
+    if (opts.execution_output.empty() && !flags.count("--repetitions") && !flags.count("--warmup"))
+        return std::nullopt;
+    const auto policy = read_timing(flags, false);
+    if (policy.repetitions == 1) return std::nullopt;
     if (opts.format == io::ReportFormat::json && opts.execution_output.empty()) {
         throw std::invalid_argument("use --execution-output NEW_JSON for timings with JSON results");
     }
@@ -180,6 +186,10 @@ std::optional<execution::Performance> parse_timing(execution::Options& flags, co
 }
 
 } // namespace
+
+execution::Performance benchmark_timing(execution::Options& flags) {
+    return read_timing(flags, true);
+}
 
 Options parse(int argc, char** argv) {
     if (argc < 2) throw std::invalid_argument("missing command");
@@ -224,7 +234,8 @@ Options parse_workload(std::string_view command, execution::Options request,
     opts.format = parse_format(take(flags, "--format"), !generate && !opts.output.empty());
     opts.performance = parse_timing(flags, opts);
     opts.execution = execution::parse_config(flags, *operation);
-    if (opts.execution->tuning[0].trace_assignments && !benchmark_job_limit && opts.execution_output.empty())
+    if (opts.execution->tuning_for(execution::Kernel::histogram).trace_assignments &&
+        !benchmark_job_limit && opts.execution_output.empty())
         throw std::invalid_argument("--trace-assignments on requires --execution-output");
     return opts;
 }

@@ -147,21 +147,10 @@ void parse_resources(const KernelOptions& opts, Optimization& t) {
     }
 }
 
-} // namespace
-
-void parse_optimization(const Options& source, Options& pending, ExecutionConfig& config,
-                        const std::vector<Kernel>& kernels) {
-    config.memory = parse_memory(pending);
-    for (auto k : kernels) {
-        const KernelOptions opts{source, pending, std::string("--") + name(k) + "-"};
-        const auto index = static_cast<std::size_t>(k);
-        auto& t = config.tuning.at(index);
-        parse_traversal(opts, t, config.overrides.at(index).spatial, config.defaults.spatial);
-        if (k == Kernel::histogram) parse_histogram(opts, t);
-        if (k == Kernel::rs || k == Kernel::fidelity) t.reduction = parse_reduction(opts);
-        parse_resources(opts, t);
-    }
-    if (kernels.front() != Kernel::histogram || !pending.count("--tile-schedule")) return;
+// M08B · La stessa politica si applica ai due kernel di analyze.
+// Manteniamo fissi il trasferimento e l'aggregazione dell'istogramma
+// così il confronto riguarda la distribuzione delle tile tra i blocchi.
+void parse_tile_schedule(Options& pending, ExecutionConfig& config, const std::vector<Kernel>& kernels) {
     const auto policy = pending.extract("--tile-schedule").mapped();
     TileSchedule schedule;
     if (policy == "per-tile") schedule = TileSchedule::per_tile;
@@ -171,7 +160,7 @@ void parse_optimization(const Options& source, Options& pending, ExecutionConfig
     else throw std::invalid_argument("--tile-schedule expects per-tile, contiguous, cyclic or dynamic");
     const auto& m = config.memory;
     if (m.streams != 1 || m.chunk_rows || m.pinned || m.asynchronous ||
-        config.tuning[0].aggregation != Aggregation::block) {
+        config.tuning_for(Kernel::histogram).aggregation != Aggregation::block) {
         throw std::invalid_argument("tile scheduling requires block aggregation and one synchronous pageable image");
     }
     unsigned chunk = 1;
@@ -182,9 +171,12 @@ void parse_optimization(const Options& source, Options& pending, ExecutionConfig
     const bool trace = pending.count("--trace-assignments") &&
         choice(pending.extract("--trace-assignments").mapped(), "--trace-assignments", "on", "off");
     for (auto k : kernels) {
-        auto& t = config.tuning.at(static_cast<std::size_t>(k));
+        auto& t = config.tuning_for(k);
         if (!t.tile_width) throw std::invalid_argument("--tile-schedule requires --traversal tiled for both kernels");
-        const auto& local = config.overrides.at(static_cast<std::size_t>(k));
+        const auto& local = config.overrides_for(k);
+        // per-tile ricava il numero di blocchi dalle tile del singolo kernel. Con i blocchi
+        // persistenti scegliamo esplicitamente la griglia. Un blocco può quindi elaborare più
+        // tile o esaurire la coda prima di ricevere lavoro.
         const auto mode = local.grid.value_or(config.defaults.grid.value_or(GridChoice{})).mode;
         if (mode != (schedule == TileSchedule::per_tile ? GridMode::automatic : GridMode::manual))
             throw std::invalid_argument("per-tile requires auto grid, persistent schedules require --num-blocks or --grid-dim");
@@ -194,15 +186,33 @@ void parse_optimization(const Options& source, Options& pending, ExecutionConfig
     }
 }
 
+} // namespace
+
+void parse_optimization(const Options& source, Options& pending, ExecutionConfig& config,
+                        const std::vector<Kernel>& kernels) {
+    config.memory = parse_memory(pending);
+    for (auto k : kernels) {
+        const KernelOptions opts{source, pending, std::string("--") + name(k) + "-"};
+        auto& t = config.tuning_for(k);
+        parse_traversal(opts, t, config.overrides_for(k).spatial, config.defaults.spatial);
+        if (k == Kernel::histogram) parse_histogram(opts, t);
+        if (k == Kernel::rs || k == Kernel::fidelity) t.reduction = parse_reduction(opts);
+        parse_resources(opts, t);
+    }
+    if (kernels.front() != Kernel::histogram || !pending.count("--tile-schedule")) return;
+    parse_tile_schedule(pending, config, kernels);
+}
+
 Bands partition(std::uint64_t height, const MemoryConfig& m, unsigned copy_engines) {
-    // Host-level partitioning happens before choosing CUDA blocks. A band
-    // contains complete rows so even RS groups keep their original neighbours.
+    // La CPU suddivide l'immagine in fasce prima di scegliere i blocchi CUDA. Le righe
+    // rimangono intere, così i gruppi RS mantengono i propri vicini.
     validate_memory(m);
     if (m.overlap && !copy_engines) throw InvalidLaunch("overlap requires device copy engines");
     if (m.streams > height) throw InvalidLaunch("each stream needs at least one complete row");
     if (m.chunk_rows) {
-        // Explicit height limit. The final band can be shorter. If there are
-        // more bands than streams, execute() reuses each stream in later waves.
+        // Con --chunk-rows si imposta l'altezza massima. Per 11 righe e fasce da 4 si ottiene
+        // 4, 4, 3. Con due stream la terza fascia riusa uno slot dopo il completamento delle
+        // prime due.
         const auto full = height / m.chunk_rows;
         const auto tail = height % m.chunk_rows;
         const auto count = full + (tail != 0);
@@ -210,8 +220,8 @@ Bands partition(std::uint64_t height, const MemoryConfig& m, unsigned copy_engin
         if (!full) return {1, height, 1, 0};
         return {count, m.chunk_rows, full, tail};
     }
-    // Otherwise distribute the rows evenly, one band per stream. Give the
-    // first few streams one extra row (e.g. 11 rows over 3 -> 4, 4, 3).
+    // Senza limite esplicito distribuiamo uniformemente le righe, una fascia per stream. Le
+    // prime ricevono una riga extra quando la divisione ha resto.
     const auto small = height / m.streams;
     const auto extra = height % m.streams;
     if (!extra) return {m.streams, small, m.streams, 0};

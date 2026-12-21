@@ -16,9 +16,9 @@ The CPU and CUDA smoke tests cover toolchain
 and device discovery separately. Use the [source inventory](source_inventory.md)
 to identify the reviewed versions of P01–P20 and T01–T07.
 
-The [use cases](../Documents/SteganoCUDA_Use_Case_Definition.pdf) define the
-operator's goals. The [specification](../Documents/SteganoCUDA_Project_Specification.pdf)
-and [implementation context](../Documents/SteganoCUDA_Implementation_Context.md)
+The [use cases](../specifications/SteganoCUDA_Use_Case_Definition.pdf) define the
+operator's goals. The [specification](../specifications/SteganoCUDA_Project_Specification.pdf)
+and [implementation context](../specifications/SteganoCUDA_Implementation_Context.md)
 supply the proposed numerical and architectural contracts.
 The [execution configuration addendum](execution_configuration.md) defines how
 those contracts apply to different launch shapes. The [acceptance criteria](milestones.md)
@@ -33,21 +33,21 @@ identify the checks required before claiming backend equivalence.
 | UC-02, FR02 (M03) | Recovery and fidelity, specification §2.3, use cases p. 2 | `src/compute/cpu/fixture.cpp`, `src/statistics/fidelity.cpp`, `src/io/report_writer.cpp` | `experiment.fidelity`, `io.fixture`, `cli.fixture` |
 | UC-03, FR03 (M02) | Histogram, Q and grayscale chi-square. Context §5, specification §3.1, P01 §4.1 pp. 8–11 | `src/compute/cpu/cpu_serial_backend.cpp`, `src/statistics/statistics_interpreter.cpp` | `tests/unit/histogram.cpp` and `tests/unit/pair_score.cpp` cover hand counts, exact sums, sparse pairs, pooling, wide arithmetic and reference tails |
 | UC-03, FR04 (M02) | RS counts and estimator. P02 §§2–3.1, P03 pp. 23–25, [RS specification](rs_method.md) | Same backend and interpreter, `src/application/analysis_service.cpp` | `tests/unit/rs.cpp` covers hand-checked groups, signed endpoints, incomplete groups, degenerate cases and validity reasons |
-| UC-01–03, FR05 (M04) | Serial CPU and naive CUDA. Specification §5 variant V2, T01–T02 | `src/compute/cuda/cuda_backend.cu`, `src/compute/cuda/kernels/naive.cuh`, `src/execution/` | `execution.launch`, `execution.matrix`, `cli.execution`, `build.cuda` and `cuda.agreement` |
+| UC-01–03, FR05 (M04) | Serial CPU and naive CUDA. Specification §5 variant V2, T01–T02 | [Backend](../../src/compute/cuda/cuda_backend.cu), [naive pipeline](../../src/compute/cuda/naive_pipeline.cuh), [kernels](../../src/compute/cuda/kernels/naive.cuh), [launch planning](../../src/compute/cuda/launch_plan.cuh) | `execution.launch`, `execution.matrix`, `cli.execution`, `build.cuda` and `cuda.agreement` |
 | UC-01–03, FR06 (M05) | [Optimized CUDA](#m05-optimized-cuda). Specification §5, P11, P13–P14, T01–T04 | `src/compute/cuda/kernels/optimized.cuh`, `src/compute/cuda/optimized_pipeline.cuh`, `src/execution/optimization.cpp` | `execution.optimization`, `cli.execution`, `cuda.optimized` |
 | UC-04, FR07 | Bounded independent jobs, stable per-image results. Specification §6.1, P15–P16 and T06 | `src/application/batch_executor.cpp`, `src/execution/batch.cpp`, `src/compute/cuda/optimized_pipeline.cuh`, `src/io/batch_report.cpp` | `execution.batch`, `cli.batch`, `cuda.batch` and `cuda.multi_gpu` |
-| UC-05, FR08 | [Single-input timing and validation](#single-input-speedup-and-work-distribution). Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.hpp`, `src/execution/performance.cpp`, `src/statistics/result_comparator.cpp`, `src/io/execution_report.cpp` | `execution.performance`, `execution.optimization`, `cli.execution`, `cli.fixture`, `cuda.optimized`. The [sweep driver](../benchmarks/run.py) and [batch runner](../src/application/batch_benchmark.cpp) are covered by `cli.benchmark` and notebook section 12. |
+| UC-05, FR08 | [Single-input timing and validation](#single-input-speedup-and-work-distribution). Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.hpp`, `src/execution/performance.cpp`, `src/statistics/result_comparator.cpp`, `src/io/execution_report.cpp` | `execution.performance`, `execution.optimization`, `cli.execution`, `cli.fixture`, `cuda.optimized`. The [sweep driver](../../benchmarks/run.py) and [batch runner](../../src/application/batch_benchmark.cpp) are covered by `cli.benchmark` and notebook section 12. |
 | UC-03 and UC-05, M08B | [Tile assignment on one GPU](#m08b-validation) | `src/compute/cuda/kernels/scheduled.cuh`, `src/execution/tile_schedule.cpp`, `benchmarks/scheduling.py` | `execution.tile_schedule`, `cli.scheduling`, `cuda.tile_schedule` and notebook section 12c. |
 
 ## M01 validation
 
-[`Image`](../include/stegano/domain/image.hpp) owns one contiguous row-major
-buffer of unsigned bytes. [`PgmCodec`](../include/stegano/io/pgm_codec.hpp)
+[`Image`](../../include/stegano/domain/image.hpp) owns one contiguous row-major
+buffer of unsigned bytes. [`PgmCodec`](../../include/stegano/io/pgm_codec.hpp)
 checks decimal fields, the product of the dimensions and the remaining length
 of a seekable input before allocating. For H header bytes and N samples, a
 read takes O(H + N) time and O(N) image storage. A copy writes a canonical
 header and the same N bytes to an exclusively created file. The
-[CLI format contract](../README.md#ispezionare-e-copiare-un-pgm) records the
+[CLI format contract](../../README.md#ispezionare-e-copiare-un-pgm) records the
 CRLF convention and the single-image restriction.
 
 The hand-authored `tests/fixtures/tiny.pgm` has rows `[10, 35, 0]` and
@@ -76,16 +76,16 @@ device. Statistical kernels and multi-GPU computation remain untested.
 ## M02 sequential analysis
 
 The `steganocuda.analysis.v1` report identifies the input path, dimensions
-and actual backend. [AnalysisService](../src/application/analysis_service.cpp)
-gets completed host counts from [IComputeBackend](../include/stegano/compute/compute_backend.hpp).
-[CpuSerialBackend](../src/compute/cpu/cpu_serial_backend.cpp) scans N pixels
+and actual backend. [AnalysisService](../../src/application/analysis_service.cpp)
+gets completed host counts from [IComputeBackend](../../include/stegano/compute/compute_backend.hpp).
+[CpuSerialBackend](../../src/compute/cpu/cpu_serial_backend.cpp) scans N pixels
 and G disjoint horizontal groups in two passes. The 256 histogram counters
 and four sets of RS counts are unsigned 64-bit integers. Each count is
 bounded by the validated image size. Runtime is O(N) and auxiliary space
-is O(1). [StatisticsInterpreter](../src/statistics/statistics_interpreter.cpp)
+is O(1). [StatisticsInterpreter](../../src/statistics/statistics_interpreter.cpp)
 checks each count against a remaining budget before interpretation. This
 rejects erroneous totals even when naive unsigned addition would wrap.
-[ReportWriter](../src/io/report_writer.cpp) serializes the typed result.
+[ReportWriter](../../src/io/report_writer.cpp) serializes the typed result.
 Only one fixed configuration is implemented. No backend has access to a
 cover, fixture metadata, reports or device selection for this computation.
 
@@ -103,7 +103,7 @@ has T < 9, or `adequate_counts` if all meet that count threshold.
 
 ### Chi-square statistic and upper tail
 
-[P01, Westfeld and Pfitzmann, §4.1, pp. 8–11](../References/Papers/1%20-%20classical_steganalysis/01-Attacks_on_Steganographic_Systems.pdf)
+[P01, Westfeld and Pfitzmann, §4.1, pp. 8–11](../references/Papers/1%20-%20classical_steganalysis/01-Attacks_on_Steganographic_Systems.pdf)
 defines pairs, the expected mean, a single observed representative per
 category, the degrees of freedom and equation (1). See also the
 [public copy, pp. 10–11](https://users.ece.cmu.edu/~adrian/487-s06/westfeld-pfitzmann-ihw99.pdf#page=10).
@@ -189,10 +189,10 @@ CUDA and multi-GPU computation were outside this CPU-only run.
 
 ### Sources and scope
 
-The [use cases](../Documents/SteganoCUDA_Use_Case_Definition.pdf) on page 2
-specify UC-01 and UC-02. The [project specification](../Documents/SteganoCUDA_Project_Specification.pdf)
+The [use cases](../specifications/SteganoCUDA_Use_Case_Definition.pdf) on page 2
+specify UC-01 and UC-02. The [project specification](../specifications/SteganoCUDA_Project_Specification.pdf)
 page 3 §§2.2–2.3 defines the single-bit grayscale baseline, its capacity and
-the fidelity formulas. Page 8 lists FR02. The [implementation context](../Documents/SteganoCUDA_Implementation_Context.md)
+the fidelity formulas. Page 8 lists FR02. The [implementation context](../specifications/SteganoCUDA_Implementation_Context.md)
 §5 requires a reproducible procedure and reference checks. The local P06
 paper (Sabareesh K and Divya M, 2017, PDF page 2) gives parallel processing
 background. The sampling rule, format and rejection policy below are project
@@ -201,7 +201,7 @@ choices. The only test source is the built-in synthetic sequence.
 ### UC-01 generation
 
 1. Read a valid single-image 8-bit P5 cover. Let N = width × height.
-   [FixtureConfig](../src/domain/fixture.cpp) parses a decimal rate r in
+   [FixtureConfig](../../src/domain/fixture.cpp) parses a decimal rate r in
    [0,1] with up to nine fractional digits into integer units u = r × 10⁹.
    Use an unsigned decimal seed from 0 to 4294967295. Signs, exponents and
    leading zeroes on integer tokens are rejected. The generator selects
@@ -209,7 +209,7 @@ choices. The only test source is the built-in synthetic sequence.
    `(N div 10⁹) × u + ((N mod 10⁹) × u div 10⁹)` to avoid overflow and
    floating-point rounding. Report K/N separately. Reject a positive rate
    giving K = 0. An explicit zero requests an unchanged control.
-2. The [serial implementation](../src/compute/cpu/fixture.cpp) defines
+2. The [serial implementation](../../src/compute/cpu/fixture.cpp) defines
    `mt19937_64-subset-v1`. Seed one C++ [mt19937_64 engine](https://eel.is/c%2B%2Bdraft/rand.predef)
    per trial using [integer initialization](https://eel.is/c%2B%2Bdraft/rand.eng.mers).
    Traverse pixels once in row-major order. With n pixels left including
@@ -223,8 +223,8 @@ choices. The only test source is the built-in synthetic sequence.
    replace only the sample's low bit with b and decrement k. Leave all
    other samples unchanged. This sequence is public and deterministic.
    There is no message input, secret key, extraction output or rate tuning.
-4. [FixtureService](../src/application/fixture_service.cpp) returns an
-   owned image and manifest. [FixtureFiles](../src/io/fixture_files.cpp)
+4. [FixtureService](../../src/application/fixture_service.cpp) returns an
+   owned image and manifest. [FixtureFiles](../../src/io/fixture_files.cpp)
    exclusively creates the PGM, reloads it and requires the same shape and
    all the same pixel bytes before exclusively creating the manifest.
    Handled failures during reload or manifest creation roll back the new
@@ -263,8 +263,8 @@ pixels, it compares observed parity with the expected test bit. It keeps
 this bit-error count B separate from the count of unexpected pixels U,
 including changes outside the selected set or to higher bits.
 
-The [host interpreter](../src/statistics/fidelity.cpp) computes the following
-metrics from the [raw counters](../include/stegano/domain/fixture.hpp).
+The [host interpreter](../../src/statistics/fidelity.cpp) computes the following
+metrics from the [raw counters](../../include/stegano/domain/fixture.hpp).
 Let Δ be the absolute difference between the observed and original pixel.
 
 | Metric | Definition and boundary cases |
@@ -294,16 +294,16 @@ is to precompute the selection flags and reference bits once, process pixels
 independently, then reduce counts, sums and maxima. Account for staging
 and transfers separately. M03 implements only the sequential path.
 
-- `experiment.fixture` checks [boundary rates, seeds and golden samples](../tests/unit/fixture.cpp).
+- `experiment.fixture` checks [boundary rates, seeds and golden samples](../../tests/unit/fixture.cpp).
   For `tiny.pgm` with rate 0.5 and seed 42, positions 0, 1 and 4 receive
   test bits 1, 0 and 0. The expected raster is [11, 34, 0, 32, 254, 13].
   The expected experiment ID is `2637aeaf7265bf9e`.
-- `experiment.fidelity` checks [measured errors and status handling](../tests/unit/fidelity.cpp).
+- `experiment.fidelity` checks [measured errors and status handling](../../tests/unit/fidelity.cpp).
   The example has B = U = 0, three changes, MSE = 3/6 and PSNR ≈ 51.1411035653 dB.
   Restoring pixel 0 to 10 gives B = 1, BER = 1/3 and MSE = 2/6.
   A 70,000-pixel extreme comparison has squared error sum 4,551,750,000.
-- `io.fixture` checks [save/reload, rollback and manifest validation](../tests/integration/fixture_generation.cpp).
-  `cli.fixture` checks [CLI isolation, exit codes, JSON and overwrite protection](../tests/integration/fixture_cli.cmake).
+- `io.fixture` checks [save/reload, rollback and manifest validation](../../tests/integration/fixture_generation.cpp).
+  `cli.fixture` checks [CLI isolation, exit codes, JSON and overwrite protection](../../tests/integration/fixture_cli.cmake).
   Require exact bytes, integer quantities and statuses. Use absolute or
   relative tolerance 1e−12 for floating-point reference values.
 
@@ -356,10 +356,10 @@ no GPU equivalence or performance evidence.
 
 ## M04 single-device CUDA
 
-The [project specification](../Documents/SteganoCUDA_Project_Specification.pdf)
+The [project specification](../specifications/SteganoCUDA_Project_Specification.pdf)
 §5 defines the V2 global atomic baseline. The [launch contract](execution_configuration.md#m04-launch-contract)
-sets the work domain and ownership rules. The four [CUDA kernels](../src/compute/cuda/kernels/naive.cuh)
-share the [cursor](../include/stegano/execution/traversal.hpp) exercised
+sets the work domain and ownership rules. The four [CUDA kernels](../../src/compute/cuda/kernels/naive.cuh)
+share the [cursor](../../include/stegano/execution/traversal.hpp) exercised
 by the host coverage tests. Each traversal partitions one logical domain
 by coordinate residues. There are no inter-thread barriers or shared
 partial aggregates. Each block can execute independently.
@@ -368,7 +368,7 @@ partial aggregates. Each block can execute independently.
 | --- | --- | --- |
 | `histogram` | All N original samples, direct global 64-bit increments at the intensity index | Input plus 256 counters and 12 RS counters for the combined analysis |
 | `rs` | [M02 signed transformations](rs_method.md) for all complete groups. Use the original row stride. One increment in each of four triples per group. | Shared input allocation with histogram, no extra raster. Skip an empty domain. |
-| `fixture` | The [host sequence](../src/compute/cpu/fixture.cpp) records a reference bit or the unselected marker 2 per pixel. The device independently applies the decision to the original sample. | Original, decision vector and output, 3N bytes |
+| `fixture` | The [host sequence](../../src/compute/cpu/fixture.cpp) records a reference bit or the unselected marker 2 per pixel. The device independently applies the decision to the original sample. | Original, decision vector and output, 3N bytes |
 | `fidelity` | Replay identical decisions. Atomically accumulate bit errors, unexpected pixels, changed pixels, squared error and maximum absolute difference. Keep the M03 bound for arbitrary observed inputs. | Original, decision vector, observed raster and one fixed-size counter structure |
 
 For N pixels and R groups, analysis visits N + R work items. Controlled
@@ -377,10 +377,11 @@ N device work items. Each launch also schedules every requested thread,
 including any that immediately exit. Global atomics can serialize on a
 concentrated distribution. There are no performance claims for M04.
 
-The [device backend](../src/compute/cuda/cuda_backend.cu) validates both
+The [naive pipeline](../../src/compute/cuda/naive_pipeline.cuh) validates both
 analysis plans before dispatch. It checks the current memory budget and
-actual allocations separately. The application compares each completed
-candidate with a fresh CPU reference through the [exact comparator](../src/statistics/result_comparator.cpp).
+actual allocations separately. The [pixel and RS operations](../../src/compute/cuda/kernels/pixel_ops.cuh)
+are shared with the optimized kernels. The application compares each completed
+candidate with a fresh CPU reference through the [exact comparator](../../src/statistics/result_comparator.cpp).
 The shared host interpreter runs only after agreement. Both services
 include serial validation overhead. The optional execution JSON records
 the first-order launch quantities and [occupancy estimates](execution_configuration.md#warps-and-occupancy).
@@ -395,8 +396,8 @@ uncommitted M04 source ZIP has SHA-256
 | Evidence | Outcome |
 | --- | --- |
 | Windows C++17, Clang 23.1.7, CMake 3.31.6, Ninja | All 15 CPU tests passed in Release, strict Debug and Debug with AddressSanitizer and UndefinedBehaviorSanitizer. Release with testing disabled built and displayed help. |
-| [Launch tests](../tests/unit/launch.cpp) | Host checks for scope, limits, overflow, partial warps and exact ownership across widths 1–41 and four heights. Supplied limits are test inputs only. |
-| [Matrix tests](../tests/unit/matrix.cpp) and [CLI tests](../tests/integration/execution_cli.cmake) | All six distributions, seeded vectors, M03 decision mapping, comparison failures, report identity, invalid inputs and file protection passed. |
+| [Launch tests](../../tests/unit/launch.cpp) | Host checks for scope, limits, overflow, partial warps and exact ownership across widths 1–41 and four heights. Supplied limits are test inputs only. |
+| [Matrix tests](../../tests/unit/matrix.cpp) and [CLI tests](../../tests/integration/execution_cli.cmake) | All six distributions, seeded vectors, M03 decision mapping, comparison failures, report identity, invalid inputs and file protection passed. |
 | Independent CPU calculations | 60 synthetic cases matched independently generated P5 rasters, fingerprints and analysis results. All 36 intact and 36 deliberately altered M03 trials matched the reference calculations. |
 | Offline NVIDIA NVRTC 13.0.88 | All four kernels compiled for sm_75, sm_80, sm_90 and sm_120. These targets are compilation checks only. |
 | Linux x86-64 cross-build from Windows | Clang compiled all 32 C++ and CUDA translation units with NVIDIA 13.0.88 headers and sm_75 device code. LLD linked the CUDA-enabled CLI and both hardware test binaries against the Linux runtime. |
@@ -419,7 +420,7 @@ identifies the tested source separately from the M03 base commit.
 | Export | All 33 expected entries passed CRC checks. The build and test paths, metadata, agreement record and export refer to the same run. The export reports `complete=true`, `missing=[]` and `gpu_validation=passed`. |
 | Release builds | Ubuntu 24.04.5 LTS, GCC 13.3.0, CMake/CTest 3.31.10, NVCC 13.0.88, CUDA architecture selection `native` |
 | Hardware | One Tesla T4, compute capability 7.5, 40 SMs, warp size 32, driver 580.82.07, 15,360 MiB reported by `nvidia-smi` |
-| CTest and JUnit | All 15 CPU tests, `build.cuda` and [`cuda.agreement`](../tests/integration/backend_agreement.cpp) ran and passed. No skips or failures. |
+| CTest and JUnit | All 15 CPU tests, `build.cuda` and [`cuda.agreement`](../../tests/integration/backend_agreement.cpp) ran and passed. No skips or failures. |
 
 The five archived CPU/GPU report pairs agreed exactly after excluding
 the backend label. The review also reproduced the uniform raster, histogram,
@@ -449,7 +450,7 @@ speedup and multi-GPU scaling remain unmeasured. See the
 
 ## M05 optimized CUDA
 
-The [optimized kernels](../src/compute/cuda/kernels/optimized.cuh) implement
+The [optimized kernels](../../src/compute/cuda/kernels/optimized.cuh) implement
 FR06 for the same UC-01–03 inputs and M02/M03 definitions. No statistical
 estimator or decision threshold changes. The two CUDA variants return
 completed host results, and each service checks raw agreement against
@@ -481,7 +482,7 @@ the hardware record for the previous source.
 | Check | Local evidence |
 | --- | --- |
 | Windows Clang 23.1.7, CMake 3.31.6, Ninja | All 16 CPU tests passed in Release, strict Debug and AddressSanitizer plus UndefinedBehaviorSanitizer. Release with testing disabled built and displayed help. |
-| [Host optimization tests](../tests/unit/optimization.cpp) | Tile and stripe ownership, 1–32 active lanes, logical subgroups, shared trees for 1–1,024 threads, band coverage, occupancy arguments, opt-in and rejected sizes. Supplied limits are test inputs. |
+| [Host optimization tests](../../tests/unit/optimization.cpp) | Tile and stripe ownership, 1–32 active lanes, logical subgroups, shared trees for 1–1,024 threads, band coverage, occupancy arguments, opt-in and rejected sizes. Supplied limits are test inputs. |
 | Offline NVRTC 13.0.88 | NVIDIA device binaries compiled for sm_75, sm_80, sm_90 and sm_120. |
 | Linux cross-build | Clang compiled 35 translation units with CUDA 13.0.88, targeting sm_75. LLD linked the CLI and all three CUDA test executables. The binaries were inspected without execution. |
 | Notebook | Both notebooks passed format and syntax checks. The prepared notebook ran locally in CPU mode with a simulated upload, Git Bash and temporary paths. A wrong digest and incomplete exports were detected. |
@@ -506,7 +507,7 @@ on one Tesla T4 (compute capability 7.5, 15,360 MiB, driver 580.82.07).
 
 | Check | Result |
 | --- | --- |
-| CTest | 16/16 CPU and 3/3 CUDA passed without skips. The CUDA suite ran discovery, naive agreement and [optimized agreement](../tests/integration/optimized.cpp). |
+| CTest | 16/16 CPU and 3/3 CUDA passed without skips. The CUDA suite ran discovery, naive agreement and [optimized agreement](../../tests/integration/optimized.cpp). |
 | Three backends | All ten GPU execution records passed the serial comparison. The five sets of reports matched exactly after excluding the backend name. |
 | Seeded matrix | The 37 × 11 uniform matrix with seed 42 yielded 407 pixels, 99 RS groups and 11 excluded pixels. The RS root of 0.5 gave `singular_denominator` and a null rate. Independent recalculation reproduced the histogram, pair scores, chi-square and RS results for this matrix and both PGM files. |
 | Launch controls | The 8 × 4 block used a 3 × 3 histogram grid, 4,112 shared bytes per block, 18,432 bytes of partials, a 256-bin merge and a 1 × 3 RS grid. Both backends honored the manual 3 × 33 launch on the reference PGM and skipped RS on the tiny image. |
@@ -524,7 +525,7 @@ in `ncu.log` contains both measurements in percent.
 | `rs` | 256 | 1 | 100% | 23.05% |
 
 The temporary profiler execution record was absent from the export.
-The ceiling uses the [launch calculation](../src/execution/launch.cpp)
+The ceiling uses the [launch calculation](../../src/execution/launch.cpp)
 with the logged minimum of the block, register, shared-memory and warp
 limits. Both launches allow four resident blocks per SM, each with eight
 warps, out of 32 possible warps. The grids contained only two blocks and
@@ -538,7 +539,7 @@ That run did not measure copy/compute overlap, speedup or multi-GPU scaling.
 
 The [walkthrough](execution_configuration.md#dai-pixel-ai-thread) follows the
 shared mapping from the host planner to the device callback. The
-[coverage test](../tests/unit/optimization.cpp) checks the 570 × 428 example
+[coverage test](../../tests/unit/optimization.cpp) checks the 570 × 428 example
 on the host, including the incomplete right edge of each RS row.
 
 Local regression checks used commit `e929de702505eb99fb08e40d850b01b8226c6fbe`
@@ -554,15 +555,15 @@ exercised the shared mapping on a Tesla T4.
 
 ### Single-input speedup and work distribution
 
-The [paired runner](../src/application/benchmark_runner.hpp) implements the
+The [paired runner](../../src/application/benchmark_runner.hpp) implements the
 single-input part of FR08 for analysis, generation and verification. The
 [timing protocol](experiments.md#current-single-input-measurements) defines
-the scope. The [performance calculations](../src/execution/performance.cpp)
+the scope. The [performance calculations](../../src/execution/performance.cpp)
 derive speedup from host medians and per-kernel work fractions from the
-mapping. [Host tests](../tests/unit/performance.cpp) cover timing arithmetic,
-slowdowns and failed comparisons. The [coverage test](../tests/unit/optimization.cpp)
+mapping. [Host tests](../../tests/unit/performance.cpp) cover timing arithmetic,
+slowdowns and failed comparisons. The [coverage test](../../tests/unit/optimization.cpp)
 enumerates the actual index visits to check both assignment counts.
-The updated [CUDA test](../tests/integration/optimized.cpp) requires paired
+The updated [CUDA test](../../tests/integration/optimized.cpp) requires paired
 measurements on both single-device backends.
 
 All 17 CPU tests passed locally in Release and strict Debug with AddressSanitizer
@@ -617,13 +618,13 @@ unmeasured. The single GPU leaves `parallel_efficiency` null with status
 
 ## M07B validation
 
-The [comparison configuration](../benchmarks/configs/comparison.json)
-uses the native M07 analysis timer. [sweep.py](../benchmarks/sweep.py)
+The [comparison configuration](../../benchmarks/configs/comparison.json)
+uses the native M07 analysis timer. [sweep.py](../../benchmarks/sweep.py)
 rotates four fixed implementations over the same square inputs.
-[comparison.py](../benchmarks/comparison.py) checks raster identity,
+[comparison.py](../../benchmarks/comparison.py) checks raster identity,
 analysis output and physical GPU identity before computing ratios.
-[curves.py](../benchmarks/curves.py) keeps gaps in the observed series.
-The [integration test](../tests/integration/benchmark_comparison.py)
+[curves.py](../../benchmarks/curves.py) keeps gaps in the observed series.
+The [integration test](../../tests/integration/benchmark_comparison.py)
 covers invalid input grids, device and raster changes, ties, multiple
 crossings, a time below timer resolution and truncated exports.
 
@@ -664,7 +665,7 @@ on Ubuntu 24.04.5. The CUDA build used NVCC 13.0.88 and driver 580.82.07.
 | Artifact | SHA-256 |
 | --- | --- |
 | Colab diagnostics | `d4c8e326033770f857c2432d6e92fd24ac78b4928f00a60dbf35481ad8272a43` |
-| [Comparison configuration](../benchmarks/configs/comparison.json) in the source archive | `4322b89d303fb5c9eccacb2d10adbfccc19ad9d3b9c96e671ab06ca5c99bd00d` |
+| [Comparison configuration](../../benchmarks/configs/comparison.json) in the source archive | `4322b89d303fb5c9eccacb2d10adbfccc19ad9d3b9c96e671ab06ca5c99bd00d` |
 | CUDA executable recorded by the benchmark | `264a599a9f6f6c2b685f338a842d6fdb503cacdfc352d8d485ad15406bea7f3f` |
 
 All 23 CPU tests and four single-GPU tests passed. Only `cuda.multi_gpu`
@@ -712,10 +713,10 @@ intermediate sides and across sessions before generalizing the threshold.
 
 ## M08A CPU validation
 
-The [scheduler](../src/execution/cpu_schedule.cpp) uses contiguous static
-partitions or an atomic next-chunk index. The [threaded backend](../src/compute/cpu/cpu_threaded_backend.cpp)
+The [scheduler](../../src/execution/cpu_schedule.cpp) uses contiguous static
+partitions or an atomic next-chunk index. The [threaded backend](../../src/compute/cpu/cpu_threaded_backend.cpp)
 shares the per-group RS arithmetic with the serial backend and uses a separate
-group traversal. The [batch executor](../src/application/batch_executor.cpp)
+group traversal. The [batch executor](../../src/application/batch_executor.cpp)
 assigns whole images and writes results by original ID.
 
 Windows Release and Debug builds passed all 22 CPU tests. Debug enabled
@@ -723,10 +724,10 @@ AddressSanitizer and UndefinedBehaviorSanitizer. The CPU sweep in section 12
 also passed locally for all 16 cases, including 160 measured repetitions.
 The two M08A tests cover the following checks.
 
-- [execution.cpu_threaded](../tests/unit/cpu_threaded.cpp) checks exact
+- [execution.cpu_threaded](../../tests/unit/cpu_threaded.cpp) checks exact
   coverage with atomic visit counters, clipped chunks, empty domains,
   worker exceptions, serial agreement, mixed-size batches and known scaling ratios.
-- [cli.cpu_threaded](../tests/integration/cpu_threaded.py) checks public CLI
+- [cli.cpu_threaded](../../tests/integration/cpu_threaded.py) checks public CLI
   settings, input errors, stable order, all four benchmark operations,
   deduplication and speedup and efficiency recomputed from CSV samples.
 
@@ -743,7 +744,7 @@ Historical GPU measurements below apply to their original snapshots.
 | M08A source | `2be65b9dfc03060b8537c96e9b35151e93a9ac549f14a43201c191d25cdaed92` |
 | Colab diagnostics | `387886bb67b4929eee5d9273db571381809e22a4e1d72d22a5c47bbf645763ad` |
 
-All 22 CPU tests passed without skips. The [CPU sweep](../benchmarks/configs/cpu-threaded.json)
+All 22 CPU tests passed without skips. The [CPU sweep](../../benchmarks/configs/cpu-threaded.json)
 in `m08a-cpu-threaded-f0cb0b8f` covered 16 cases with one warm-up and ten
 measured repetitions each. The 160 CSV samples reproduced the JSON medians,
 quartiles, IQRs, speedups and efficiencies. Each batch sample assigned IDs
@@ -774,11 +775,11 @@ baseline in each row and repeat the study before ranking schedules.
 
 ## M08B validation
 
-The [tile planner](../include/stegano/execution/traversal.hpp) defines
+The [tile planner](../../include/stegano/execution/traversal.hpp) defines
 row-major IDs for two domains, pixels and complete horizontal groups of
-four. A [block](../src/compute/cuda/kernels/scheduled.cuh) can take its
+four. A [block](../../src/compute/cuda/kernels/scheduled.cuh) can take its
 range from a fixed partition or from a device queue. Both paths reuse
-the [M05 histogram and RS operations](../src/compute/cuda/kernels/optimized.cuh).
+the [M05 histogram and RS operations](../../src/compute/cuda/kernels/optimized.cuh).
 The CPU performs the same statistical interpretation for all four policies.
 
 ```mermaid
@@ -815,23 +816,23 @@ sequenceDiagram
     end
 ```
 
-The [pipeline](../src/compute/cuda/tile_pipeline.cuh) resets each queue
+The [pipeline](../../src/compute/cuda/tile_pipeline.cuh) resets each queue
 on every call. An atomic owner check detects duplicate visits. The
-[host verifier](../src/execution/tile_schedule.cpp) checks coverage,
+[host verifier](../../src/execution/tile_schedule.cpp) checks coverage,
 chunk boundaries, ownership and the termination count.
-[scheduling.py](../benchmarks/scheduling.py) independently reconstructs
+[scheduling.py](../../benchmarks/scheduling.py) independently reconstructs
 clipped loads, matches rasters, results and GPU UUID, and pairs medians
 within a fixed workload. See [RQ6](experiments.md#m08b-scheduling-study).
 
 On 20 December 2026 Windows Release and Debug each passed 25 CPU tests.
 Debug enabled AddressSanitizer and UndefinedBehaviorSanitizer.
-[`execution.tile_schedule`](../tests/unit/tile_schedule.cpp) covers
+[`execution.tile_schedule`](../../tests/unit/tile_schedule.cpp) covers
 clipped tiles, empty RS, oversized chunks and idle workers.
-[`cli.scheduling`](../tests/integration/benchmark_scheduling.py) covers
+[`cli.scheduling`](../../tests/integration/benchmark_scheduling.py) covers
 incorrect owners, invalid records, missing baselines and exports.
 The CPU-only CLI classified all 36 GPU cases as unavailable.
 Clang compiled and linked the Linux CLI and
-[`cuda.tile_schedule`](../tests/integration/tile_cuda.cpp) for sm_75.
+[`cuda.tile_schedule`](../../tests/integration/tile_cuda.cpp) for sm_75.
 
 The prepared [notebook](colab_workflow.md#validate-m08b-on-colab) and
 source ZIP were exercised locally in CPU mode with Windows CMake/CTest
@@ -860,7 +861,7 @@ in section 11c. It gives no occupancy measurement for the study below.
 | Artifact | SHA-256 |
 | --- | --- |
 | Colab diagnostics | `4b00183acc2dafbf25ba44f8e9dfc0dee644463068815a3a63622a747d5a7a28` |
-| [Scheduling configuration](../benchmarks/configs/scheduling.json) in the source ZIP | `0442c1e9598782329474237df507da985bc27bc45ac5c027f854f58c65f1bb15` |
+| [Scheduling configuration](../../benchmarks/configs/scheduling.json) in the source ZIP | `0442c1e9598782329474237df507da985bc27bc45ac5c027f854f58c65f1bb15` |
 | CUDA executable as recorded by the benchmark | `fa459669b7d06568e6812a7331f93d152fda0a01504bd4adae564415cb97cff1` |
 
 [Section 12c](colab_workflow.md#validate-m08b-on-colab) produced
@@ -936,9 +937,9 @@ Classical strong-scaling efficiency remains undefined in this experiment.
 [UC-05 and FR08](milestones.md#m07-benchmarking) reuse the ordinary workload
 parser and device launch planner. `benchmarks/sweep.py` expands requests and
 `src/cli/benchmark_point.cpp` prepares and measures one candidate. The
-[driver](../benchmarks/run.py) checks identities and computes medians, IQR,
-throughput and ratios. [Exports](../benchmarks/report.py) include CSV, JSON
-and SVG. The [example configurations](../benchmarks/README.md) are inputs.
+[driver](../../benchmarks/run.py) checks identities and computes medians, IQR,
+throughput and ratios. [Exports](../../benchmarks/report.py) include CSV, JSON
+and SVG. The [example configurations](../../benchmarks/README.md) are inputs.
 
 - Local Release and strict Debug builds passed all 20 CPU tests.
   `cli.benchmark` covers the four operations, bounded expansion, aliases,
@@ -961,7 +962,7 @@ The source was a working-tree snapshot. The following digests identify the two a
 
 All 20 CPU tests and four CUDA tests passed. Only `cuda.multi_gpu` was
 skipped. A local serial replay matched the seven GPU raster IDs and analyses
-for seeds 42–48. The [smoke configuration](../benchmarks/configs/smoke.json)
+for seeds 42–48. The [smoke configuration](../../benchmarks/configs/smoke.json)
 produced five measured cases in `m07-smoke-e953c8a8`. The sixth request,
 `naive.2.1`, specified four warps of 32 threads, equivalent to the 128-thread
 block in `naive.1.1`. The driver retained the alias without timing it twice.
@@ -995,10 +996,10 @@ static assignment and packed transfers. No statistical formula changed.
 | Check | Local evidence on 18 December 2026 |
 | --- | --- |
 | Windows host | Clang 23.1.7 and CMake 3.31.6 passed 19/19 CPU tests in Release and strict Debug with AddressSanitizer and UndefinedBehaviorSanitizer. |
-| [Scheduling](../tests/unit/batch.cpp) | Synthetic inventory checks cover invalid identities, counts, quotas, per-device overrides and exact ownership for 1–80 jobs. Host threads test result order, capacity and isolated failure using CPU computation only. |
-| [CLI](../tests/integration/batch_cli.cmake) | Directory order, relative input list, corrupt and missing files, duplicate paths, seed stability, output protection, invalid requests and partial reports. |
+| [Scheduling](../../tests/unit/batch.cpp) | Synthetic inventory checks cover invalid identities, counts, quotas, per-device overrides and exact ownership for 1–80 jobs. Host threads test result order, capacity and isolated failure using CPU computation only. |
+| [CLI](../../tests/integration/batch_cli.cmake) | Directory order, relative input list, corrupt and missing files, duplicate paths, seed stability, output protection, invalid requests and partial reports. |
 | Linux cross-build | Clang compiled 44 C++ and CUDA units including device code for sm_75 with CUDA 13.0.88. LLD linked the CLI and hardware test executables. These Linux binaries were not executed locally. |
-| [Physical checks](../tests/integration/batch_cuda.cpp) | The Colab run below passed `cuda.batch` for serial CPU, naive CUDA, optimized CUDA and packed transfers. `cuda.multi_gpu` requires separate physical identities, compares both schedules with CPU and one GPU and checks an idle device. |
+| [Physical checks](../../tests/integration/batch_cuda.cpp) | The Colab run below passed `cuda.batch` for serial CPU, naive CUDA, optimized CUDA and packed transfers. `cuda.multi_gpu` requires separate physical identities, compares both schedules with CPU and one GPU and checks an idle device. |
 
 ### M06 Colab validation
 

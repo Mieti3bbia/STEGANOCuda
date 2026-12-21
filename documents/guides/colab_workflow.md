@@ -1,4 +1,47 @@
-# VS Code → GitHub → Google Colab
+# SteganoCUDA on Google Colab
+
+## Which notebook should I open?
+
+Use **one** notebook per run. Both follow the same build, validation and
+benchmark cells from section 07 onward.
+
+| Notebook | Sections 05 and 06 |
+| --- | --- |
+| [Standalone](../../notebooks/SteganoCUDA_Standalone.ipynb) | Run all the source cells. The notebook verifies the embedded files and writes them to a new directory. No repository connection or source upload is required. |
+| [GitHub](../../notebooks/SteganoCUDA_Colab.ipynb) | Download the public branch or select an accessible commit. The source settings below also support manually extracted snapshots. |
+
+Both require a Linux runtime with Python, Bash, CMake, CTest and a C++17
+compiler. CUDA validation also needs `nvcc` and a compatible device. Choose
+`MODE` in section 01, run all cells and check `export.json` in section 13.
+Section 06a displays the selected file from the source tree used by CMake.
+Use `MOSTRA = "naive"`, `"ottimizzato"` or `"scheduling"`.
+
+### Keeping the two versions in sync
+
+Edit the original source files and the GitHub notebook. From the repository
+root, regenerate the standalone copy with Python 3.9 or newer.
+
+```sh
+python scripts/make_standalone.py
+python scripts/make_standalone.py --check --package
+```
+
+The generator includes build files, headers, implementations, tests, two
+binary PGM fixtures and benchmark drivers and configurations. It preserves
+binary fixtures byte for byte and normalizes text line endings to LF.
+It omits reference materials, user data, build products and notebook outputs.
+Use `--check` to detect an outdated notebook. The optional `--package`
+flag creates `build/SteganoCUDA-Consegna.zip` with just the two notebooks.
+Clear the GitHub notebook's outputs before packaging.
+
+The standalone ID is the SHA-256 of a deterministic in-memory ZIP of the
+included inputs. It records `source=snapshot`, `commit=null` and `dirty=true`
+because it cannot certify a clean Git checkout. The GitHub ID is the selected
+commit. To reproduce the same inputs later, retain the standalone notebook
+with the results and pin the published commit in the GitHub version.
+
+The checkout instructions below apply to the GitHub version. For the
+standalone version use the embedded cells in place of checkout and fetch.
 
 The local Windows checkout is the source-editing workspace. Colab provides a
 separate temporary Linux filesystem, even when the notebook is open in VS Code.
@@ -21,7 +64,7 @@ The [planned Colab checks](#planned-colab-acceptance) describe future work.
 
 ## 2. Connect and configure
 
-Open [SteganoCUDA_Colab.ipynb](../notebooks/SteganoCUDA_Colab.ipynb) in the
+Open [SteganoCUDA_Colab.ipynb](../../notebooks/SteganoCUDA_Colab.ipynb) in the
 [Colab browser](https://colab.research.google.com/) or connect a Colab kernel
 through the [VS Code extension](https://github.com/googlecolab/colab-vscode/wiki/User-Guide).
 Choose a CPU runtime for the initial check or a GPU runtime for CUDA work.
@@ -37,7 +80,7 @@ Run the sections in order after reviewing the settings.
 | `MODE` | `cpu` builds CPU only. `auto` adds CUDA if nvcc works. `cuda` requires CUDA compilation as well as CPU. |
 | `BUILD_TYPE` | `Release` or `Debug`. Use Release for future measurements. |
 | `CUDA_ARCHITECTURES` | Optional compiler-supported list separated by semicolons. Empty selects native with a driver-visible GPU or the compiler default otherwise. |
-| `EXPORT_DIR`, `DOWNLOAD` | Optional persistent directory and explicit archive download |
+| `EXPORT_DIR`, `DOWNLOAD` | Optional persistent directory. Colab requests a download by default. If blocked, download the ZIP from the printed path in the Files panel. |
 
 Keep the checkout, build trees and input data on local runtime storage.
 If using Drive, mount it yourself and use it for persistence after the run.
@@ -88,7 +131,7 @@ One CUDA GPU suffices. For the prepared snapshot open
 `build/SteganoCUDA-M08B-Validate.ipynb` and select **Run all**. When
 prompted, upload the matching `build/SteganoCUDA-M08B-<sha256>.zip`.
 The first cell checks the archive digest. For a Git checkout use the
-[project notebook](../notebooks/SteganoCUDA_Colab.ipynb) with the matching
+[project notebook](../../notebooks/SteganoCUDA_Colab.ipynb) with the matching
 revision, `MODE = "cuda"` and `DOWNLOAD = True`.
 
 1. Start section 07 once. In 10 expect 25 CPU passes and five CUDA
@@ -100,7 +143,7 @@ revision, `MODE = "cuda"` and `DOWNLOAD = True`.
    `test_optimized` and `test_tile_cuda`.
 3. Keep the smoke and CPU studies in 12. Execute 12b with
    `RUN_COMPARISON = False` to skip the independent M07B run. In 12c
-   use `RUN_SCHEDULING = True`. The [fixed study](../benchmarks/configs/scheduling.json)
+   use `RUN_SCHEDULING = True`. The [fixed study](../../benchmarks/configs/scheduling.json)
    has its own 20-minute budget. Section 12c displays three example plots.
 4. Download the **results ZIP** in 13. Check `export.json` for
    `complete: true`, `missing: []`, `gpu_validation: passed` and
@@ -143,8 +186,8 @@ that checks the exact SHA-256 of `build/SteganoCUDA-M07B-<sha256>.zip`.
    measured references and four unavailable CUDA requests.
    For a larger experiment, set `RUN_SCALING = True` on a GPU and rerun
    sections 12 through 13 in the same session. Section 07 would start a new run.
-   The [scaling configuration](../benchmarks/configs/scaling.json) requests 45 cases.
-   Four require two physical GPUs. Check the [budgets](../benchmarks/README.md).
+   The [scaling configuration](../../benchmarks/configs/scaling.json) requests 45 cases.
+   Four require two physical GPUs. Check the [budgets](../../benchmarks/README.md).
 5. In **12b**, keep `RUN_COMPARISON = True` for the
    [four-backend study](experiments.md#m07b-crossover-study). This sweep has
    its own 20-minute dispatch budget. Rerun 12b then 13 to repeat the study
@@ -257,7 +300,7 @@ and `REPETITIONS`. Each measured CUDA call times its own serial reference
 in the same executable. The notebook checks medians, IQR, speedup and the
 per-kernel work fractions. Section 11c uses `--repetitions 1` for profiling.
 Section 13 includes the samples in the execution JSON files. See the
-[metrics guide](../README.md#6-speedup-ed-efficienza) and the
+[metrics guide](../../README.md#6-speedup-ed-efficienza) and the
 [verified Performance run](algorithm_traceability.md#performance-colab-validation).
 To explore input size after saving the default run, start a new run at
 section 07. In section 11a set both `MATRIX_WIDTH` and `MATRIX_HEIGHT` to

@@ -6,7 +6,7 @@ access to a cover image, embedding history or calibration data.
 
 ## Evidence and scope
 
-- **P02**. [Local ACM workshop manuscript, 2001](../References/Papers/1%20-%20classical_steganalysis/02-Reliable_Detection_of_LSB%20Steganography_in_Color.pdf).
+- **P02**. [Local ACM workshop manuscript, 2001](../references/Papers/1%20-%20classical_steganalysis/02-Reliable_Detection_of_LSB%20Steganography_in_Color.pdf).
   Page 2 §2, equations (1)–(2) define variation, disjoint groups and flips.
   Page 2 §3, equation (3) and Figure 1 describe the symmetry assumption and
   mask. Page 3 §3 gives the quadratic, root rule and conversion. Section 3.1

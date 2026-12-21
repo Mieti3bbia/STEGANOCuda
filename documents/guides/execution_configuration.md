@@ -7,9 +7,9 @@ Independent [M04](algorithm_traceability.md#m04-colab-validation) and
 See the [milestone acceptance criteria](milestones.md) for
 which future controls belong to each backend.
 
-This addendum extends [the architecture](../Documents/SteganoCUDA_Implementation_Context.md)
-§§3–6 and [the specification](../Documents/SteganoCUDA_Project_Specification.pdf)
-pp. 6–9. It applies to [UC-01 through UC-05](../Documents/SteganoCUDA_Use_Case_Definition.pdf).
+This addendum extends [the architecture](../specifications/SteganoCUDA_Implementation_Context.md)
+§§3–6 and [the specification](../specifications/SteganoCUDA_Project_Specification.pdf)
+pp. 6–9. It applies to [UC-01 through UC-05](../specifications/SteganoCUDA_Use_Case_Definition.pdf).
 It refines the implementation sequence while preserving the original numerical
 definitions and documents. Each experiment must be reproducible from its input,
 requested settings, effective settings, version and hardware record.
@@ -17,7 +17,7 @@ requested settings, effective settings, version and hardware record.
 ## Dai pixel ai thread
 
 Per seguire `analyze --backend cuda-optimized` in VS Code, apri prima
-[launch.cpp](../src/execution/launch.cpp) e [traversal.hpp](../include/stegano/execution/traversal.hpp).
+[launch.cpp](../../src/execution/launch.cpp) e [traversal.hpp](../../include/stegano/execution/traversal.hpp).
 Il primo file decide **quanti blocchi e thread lanciare**. Nel secondo,
 **`Mapping::visit()` determina quali elementi elabora ciascun thread**.
 Con `Ctrl+P` puoi aprire un file per nome e con `Ctrl+Shift+F` cercare le
@@ -25,12 +25,12 @@ funzioni della tabella.
 
 | Passo | Dove guardare | Che cosa succede |
 | --- | --- | --- |
-| 1 · Richiesta | [`parse_config`](../src/execution/config.cpp) → [`AnalysisService::analyze`](../src/application/analysis_service.cpp) | La CLI raccoglie i parametri. Il servizio chiede al backend di produrre i conteggi. |
-| 2 · Fasce di righe | [`CudaBackend::analyze_raw`](../src/compute/cuda/cuda_backend.cu) → [`execute`](../src/compute/cuda/optimized_pipeline.cuh) → [`partition`](../src/execution/optimization.cpp) | La CPU divide l'immagine in fasce di righe intere. Con uno stream e senza limite di righe, una fascia contiene tutta l'immagine. |
-| 3 · Griglia | [`resolve`, `resolve_block`, `make_mapping`, `resolve_grid`](../src/execution/launch.cpp) | Per ogni kernel la CPU decide il dominio di lavoro, il numero di thread per blocco, l'area coperta a ogni visita e il numero di blocchi. |
-| 4 · Memoria e lancio | [`Slot::allocate`](../src/compute/cuda/workspace.cuh) → [`process_wave`, `Chunk::launch`](../src/compute/cuda/optimized_pipeline.cuh) | La CPU prepara la memoria con `cudaMalloc`, trasferisce i dati e lancia i kernel con `<<<grid, block, bytes, stream>>>`. Il terzo argomento specifica i byte di memoria condivisa dinamica per blocco. |
-| 5 · Assegnazione | [`traverse`](../src/compute/cuda/kernels/optimized.cuh) → [`Mapping::visit`](../include/stegano/execution/traversal.hpp) | Sulla GPU il ciclo esterno seleziona le regioni del blocco. Il ciclo interno assegna a ciascun thread gli elementi della regione. La funzione `fn` elabora ogni indice valido. |
-| 6 · Risultati | [`Chunk::finish`](../src/compute/cuda/optimized_pipeline.cuh) → [`BenchmarkRunner`](../src/application/benchmark_runner.hpp) | La CPU combina i conteggi delle fasce. In una chiamata singola il runner li confronta con il [calcolo seriale](../src/compute/cpu/cpu_serial_backend.cpp) prima dell'[interpretazione](../src/statistics/statistics_interpreter.cpp). Nelle prove ripetute cronometra anche l'interpretazione su entrambi i percorsi, poi confronta i conteggi fuori dal cronometro. |
+| 1 · Richiesta | [`parse_config`](../../src/execution/config.cpp) → [`AnalysisService::analyze`](../../src/application/analysis_service.cpp) | La CLI raccoglie i parametri. Il servizio chiede al backend di produrre i conteggi. |
+| 2 · Fasce di righe | [`CudaBackend::analyze_raw`](../../src/compute/cuda/cuda_backend.cu) → [`execute`](../../src/compute/cuda/optimized_pipeline.cuh) → [`partition`](../../src/execution/optimization.cpp) | La CPU divide l'immagine in fasce di righe intere. Con uno stream e senza limite di righe, una fascia contiene tutta l'immagine. |
+| 3 · Griglia | [`gpu::plan`](../../src/compute/cuda/launch_plan.cuh) → [`resolve`, `resolve_block`, `make_mapping`, `resolve_grid`](../../src/execution/launch.cpp) | Per ogni kernel la CPU verifica i limiti, decide il dominio di lavoro, il numero di thread per blocco, l'area coperta a ogni visita e il numero di blocchi. |
+| 4 · Memoria e lancio | [`Slot::allocate`](../../src/compute/cuda/workspace.cuh) → [`process_wave`, `Chunk::launch`](../../src/compute/cuda/optimized_pipeline.cuh) | La CPU prepara la memoria con `cudaMalloc`, trasferisce i dati e lancia i kernel con `<<<grid, block, bytes, stream>>>`. Il terzo argomento specifica i byte di memoria condivisa dinamica per blocco. |
+| 5 · Assegnazione | [`traverse`](../../src/compute/cuda/kernels/optimized.cuh) → [`Mapping::visit`](../../include/stegano/execution/traversal.hpp) | Sulla GPU il ciclo esterno seleziona le regioni del blocco. Il ciclo interno assegna a ciascun thread gli elementi della regione. La funzione `fn` elabora ogni indice valido. |
+| 6 · Risultati | [`Chunk::finish`](../../src/compute/cuda/optimized_pipeline.cuh) → [`BenchmarkRunner`](../../src/application/benchmark_runner.hpp) | La CPU combina i conteggi delle fasce. In una chiamata singola il runner li confronta con il [calcolo seriale](../../src/compute/cpu/cpu_serial_backend.cpp) prima dell'[interpretazione](../../src/statistics/statistics_interpreter.cpp). Nelle prove ripetute cronometra anche l'interpretazione su entrambi i percorsi, poi confronta i conteggi fuori dal cronometro. |
 
 ### Esempio verificabile con 570 × 428 pixel
 
@@ -52,42 +52,43 @@ su ciascuna delle righe 20, 148, 276 e 404. La griglia automatica assegna
 questi otto pixel a otto blocchi diversi.
 
 Per seguire gli indici anche senza GPU, metti un breakpoint in
-[`image_example()`](../tests/unit/optimization.cpp) e avvia il test
+[`image_example()`](../../tests/unit/optimization.cpp) e avvia il test
 `test_optimization` in Debug. `check_coverage()` verifica che ogni elemento
 sia visitato esattamente una volta. Con il backend `cuda-naive` il punto
-corrispondente è [`cursor()`](../src/compute/cuda/kernels/naive.cuh).
+corrispondente è [`cursor()`](../../src/compute/cuda/kernels/naive.cuh).
 
 ## What stays fixed
 
-- [Image](../include/stegano/domain/image.hpp) holds an owning, contiguous
+- [Image](../../include/stegano/domain/image.hpp) holds an owning, contiguous
   row-major 8-bit grayscale raster. An external P5 file supplies its own
   dimensions. Reject resizing options and preserve the original.
-- [AnalysisService](../src/application/analysis_service.cpp) accepts one image
+- [AnalysisService](../../src/application/analysis_service.cpp) accepts one image
   and a backend. All 256 bins, adjacent intensity pairs, chi-square support
   rules and the [RS definition](rs_method.md) retain their M02 semantics.
   No cover, experiment manifest, learned model or hidden-content verdict
   enters analysis.
-- [FixtureService](../src/application/fixture_service.cpp) owns the controlled
+- [FixtureService](../../src/application/fixture_service.cpp) owns the controlled
   experiment. Keep the [M03 sequence, manifest and fidelity rules](algorithm_traceability.md#m03-controlled-experiments),
   including exact decimal capacity, no arbitrary payloads, exclusive creation
   and lossless reload. Launch geometry must never change a fixture ID.
-- [CpuSerialBackend](../src/compute/cpu/cpu_serial_backend.cpp) remains the
+- [CpuSerialBackend](../../src/compute/cpu/cpu_serial_backend.cpp) remains the
   reference. Backends return completed host values through
-  [IComputeBackend](../include/stegano/compute/compute_backend.hpp).
-  [StatisticsInterpreter](../include/stegano/statistics/statistics_interpreter.hpp)
+  [IComputeBackend](../../include/stegano/compute/compute_backend.hpp).
+  [StatisticsInterpreter](../../include/stegano/statistics/statistics_interpreter.hpp)
   interprets the same raw results on the host. Pair scores, chi-square tails,
   RS roots and final fidelity ratios have no separate launch options.
 
 ## Configuration flow
 
-The [CLI](../src/cli/main.cpp) dispatches commands after the
-[argument parser](../src/cli/options.cpp) consumes command-specific options. The
-[execution parser](../src/execution/config.cpp) groups common and scoped
-choices by kernel. [make_backend](../src/compute/backend_factory.cpp) accepts
-the configuration or a backend name. [Launch resolution](../src/execution/launch.cpp)
-receives device and kernel limits from the [CUDA backend](../src/compute/cuda/cuda_backend.cu).
-The [CUDA smoke test](../tests/integration/cuda_smoke.cu) checks discovery.
-The separate [agreement test](../tests/integration/backend_agreement.cpp)
+The [CLI](../../src/cli/main.cpp) dispatches commands after the
+[argument parser](../../src/cli/options.cpp) consumes command-specific options. The
+[execution parser](../../src/execution/config.cpp) groups common and scoped
+choices by kernel. [make_backend](../../src/compute/backend_factory.cpp) accepts
+the configuration or a backend name. [Launch resolution](../../src/execution/launch.cpp)
+combines the device limits from the [CUDA backend](../../src/compute/cuda/cuda_backend.cu)
+with the compiled kernel attributes and residency query in [`gpu::plan`](../../src/compute/cuda/launch_plan.cuh).
+The [CUDA smoke test](../../tests/integration/cuda_smoke.cu) checks discovery.
+The separate [agreement test](../../tests/integration/backend_agreement.cpp)
 exercises device computations.
 
 ```mermaid
@@ -108,7 +109,7 @@ flowchart LR
 | Owner | Responsibilities |
 | --- | --- |
 | CLI and later file reader | Parse typed requests with explicit presence and source per option. Use the same names, units and validation from notebook and terminal. |
-| Domain and execution | A path or [MatrixConfig](../include/stegano/domain/matrix.hpp) describes the source. [ExecutionConfig and KernelConfig](../include/stegano/execution/config.hpp) separate backend and device selection from common and local geometry. One Shape represents the three axes. Scientific settings stay in their domain types. |
+| Domain and execution | A path or [MatrixConfig](../../include/stegano/domain/matrix.hpp) describes the source. [ExecutionConfig and KernelConfig](../../include/stegano/execution/config.hpp) separate backend and device selection from common and local geometry. One Shape represents the three axes. Scientific settings stay in their domain types. |
 | Device discovery and backend factory | Discover the selected runtime device, query each compiled kernel, pass plain capability values to validation and construct one backend per worker. Keep CUDA headers and handles private to CUDA builds. |
 | Central validator | Merge the request, check use-case compatibility, resolve the input extent, then validate each kernel on its device. Return an immutable effective plan per launch or a precise failure. Use the same resolver for single runs and later sweeps. |
 | CUDA backend | Select the device before allocating a device-owned RAII workspace. Dispatch free kernels, check calls and launch errors, synchronize, check completion, copy results and release resources on the owning device. No silent CPU fallback. |
@@ -139,7 +140,7 @@ launch never spans devices.
    value, applicable limit or conflict, and a corrective action.
 
 M04 and M05 implement application defaults, global CLI arguments and per-kernel
-CLI overrides. M06 adds device overrides for batches. M07 [configuration files](../benchmarks/README.md) use the same options.
+CLI overrides. M06 adds device overrides for batches. M07 [configuration files](../../benchmarks/README.md) use the same options.
 For example, in M07 a file with an RS block of `8,8` and a CLI global block of
 `16,8` gives both kernels `16,8`. Adding `--rs-block-dim 8,4` on that CLI
 changes only RS. A global `--threads-per-block 128` and global
@@ -284,7 +285,7 @@ Batching and scheduling must not change any sample.
 ## M05 optimized execution
 
 Select `--backend cuda-optimized` for one GPU. Commands and geometry follow
-the [M04 contract](#m04-launch-contract). The [parser](../src/execution/optimization.cpp)
+the [M04 contract](#m04-launch-contract). The [parser](../../src/execution/optimization.cpp)
 applies a common option to compatible stages and lets a kernel prefix
 override it. A scoped option for the wrong stage, or an option used by
 no active stage, is an error. For example, on `analyze` the aggregation
@@ -310,7 +311,7 @@ reduction. M04 and CPU backends reject M05 tuning flags.
 | `--subgroup-size S` | 2, 4, 8, 16 or 32 (default). Applies to warp histogram and shuffle reductions. Requires a 32-lane physical warp. |
 | `--shared-memory-bytes N` | Positive dynamic bytes per block for stages using shared storage. Omit for the calculated requirement. Explicit larger reservations allow occupancy experiments. |
 
-The [shared host/device traversal](../include/stegano/execution/traversal.hpp)
+The [shared host/device traversal](../../include/stegano/execution/traversal.hpp)
 assigns logical rectangles to blocks by the two grid strides. Within each
 rectangle, thread coordinates visit positions separated by the two block
 dimensions. The last rectangle is clipped along each axis. These two
@@ -342,8 +343,8 @@ actual bytes. A zero-residency launch fails.
 | `--buffer-reuse on` or `off` | Default off releases at operation end. On retains capacity across calls to the same backend instance. A new CLI process always starts empty. Both modes reuse slots for successive waves within a call. |
 | `--overlap on` or `off` | Default off fences upload and compute phases across streams. On removes those cross-stream fences. Requires at least two asynchronous streams and a device copy engine. |
 
-Each [workspace](../src/compute/cuda/workspace.cuh) belongs to one device.
-The [pipeline](../src/compute/cuda/optimized_pipeline.cuh) plans both possible
+Each [workspace](../../src/compute/cuda/workspace.cuh) belongs to one device.
+The [pipeline](../../src/compute/cuda/optimized_pipeline.cuh) plans both possible
 band heights before dispatch. Within a wave, one stream owns each band
 from upload through download. Only completed bands contribute to the host
 merge. Sums combine by addition and maximum error by maximum. Generation
@@ -389,8 +390,8 @@ copy/compute overlap. See the [experiment protocol](experiments.md).
 
 ## M06 image batches
 
-The [planner](../src/execution/batch.cpp) assigns whole images to workers.
-The [executor](../src/application/batch_executor.cpp) owns the threads.
+The [planner](../../src/execution/batch.cpp) assigns whole images to workers.
+The [executor](../../src/application/batch_executor.cpp) owns the threads.
 Each worker constructs and destroys its own backend on its host thread.
 The CUDA path selects its device before workspace construction, following
 [NVIDIA device management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html).
@@ -441,7 +442,7 @@ integer counts before the host interprets them.
 
 With A workers assigned at least one job, the packed group limit is
 `max(1, floor(B/A))`. The global capacity still applies if B is smaller
-than A. In [execute_packed](../src/compute/cuda/optimized_pipeline.cuh)
+than A. In [execute_packed](../../src/compute/cuda/optimized_pipeline.cuh)
 one upload contains all valid rasters in a group. Separate launches retain
 each image's dimensions, RS row boundaries and private 268 counters. One
 scratch region sized for the largest partial histogram is reused in stream
@@ -451,7 +452,7 @@ may be smaller. No padding pixels are added to the scientific inputs.
 ### Output and failure handling
 
 `batch` defaults to JSON on stdout and supports `--format text` or
-`--output NEW_FILE`. The [consolidated report](../src/io/batch_report.cpp)
+`--output NEW_FILE`. The [consolidated report](../../src/io/batch_report.cpp)
 uses `steganocuda.batch.v1`. Its `requested` object records original flags.
 Each worker records its merged settings, planned and completed IDs,
 device identity, elapsed time and CUDA transfer groups. Each group's
@@ -478,13 +479,13 @@ for the paired scaling comparison.
 `benchmark --config FILE --output NEW_DIR` accepts `steganocuda.benchmark.v1`.
 Use `--algorithm` to choose an existing computation. Bound the candidate prefix,
 dispatch time and estimated workload memory with `--max-cases`, `--max-seconds`
-and `--max-bytes`. The [schema and examples](../benchmarks/README.md) specify
+and `--max-bytes`. The [schema and examples](../../benchmarks/README.md) specify
 how aliases and scopes combine and how the output records limited runs.
 
 ## M08A CPU scheduling
 
 Select `--backend cpu-threaded` for `analyze`, `generate`, `verify` and
-`batch`. Both the ordinary CLI and benchmarks use the same [parser](../src/execution/config.cpp).
+`batch`. Both the ordinary CLI and benchmarks use the same [parser](../../src/execution/config.cpp).
 The serial backend stays the default. CPU scheduling rejects CUDA controls.
 
 | Option | Meaning |
@@ -494,9 +495,9 @@ The serial backend stays the default. CPU scheduling rejects CUDA controls.
 | `--schedule dynamic` | Workers claim the next chunk ID from one bounded atomic counter. The counter resets for every stage and repetition. |
 | `--chunk-size C` | Positive integer, default 4096 elements for single-image operations and 1 image for batch. |
 
-The [scheduler](../src/execution/cpu_schedule.cpp) starts a fresh team for
+The [scheduler](../../src/execution/cpu_schedule.cpp) starts a fresh team for
 each nonempty stage and joins before merging results. A chunk with ID k
-covers [kC, min((k+1)C, N)). The [threaded backend](../src/compute/cpu/cpu_threaded_backend.cpp)
+covers [kC, min((k+1)C, N)). The [threaded backend](../../src/compute/cpu/cpu_threaded_backend.cpp)
 uses pixels for histogram, fixture and fidelity. RS uses complete groups of
 four pixels per row. The group index advances to the next row after
 `floor(width / 4)` groups. Pixel tails still count in the histogram.
@@ -514,7 +515,7 @@ local allocation, decision generation and merges. `peak_work_bytes` covers
 the private counters and decision map, excluding input/output rasters,
 thread stacks and diagnostics.
 
-The [batch executor](../src/application/batch_executor.cpp) uses one team
+The [batch executor](../../src/application/batch_executor.cpp) uses one team
 for the collection and serial analysis inside each worker. The global
 `--batch-size` limit bounds concurrent decoded images independently of C.
 Dynamic workers have `planned_ids: null`. Their `claimed_ids` include input
@@ -629,7 +630,7 @@ example. The count of active lanes during execution requires measurement.
 
 ### Evidence per execution
 
-The [execution JSON writer](../src/io/execution_report.cpp) emits
+The [execution JSON writer](../../src/io/execution_report.cpp) emits
 `steganocuda.execution.v1` when given `--execution-output NEW_JSON`.
 `requested` preserves explicit CLI strings, `workload` identifies the
 input, and `effective` holds the backend, device and per-kernel plans.

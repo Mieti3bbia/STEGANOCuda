@@ -185,7 +185,7 @@ Initially support PGM P5, maxval 255, one channel. Validate file and capacity be
 
 Histogram: count all 8-bit intensities. Pair diagnostic: Q = sum over k=0..127 of (H[2k] - H[2k+1])² / (H[2k] + H[2k+1]), omitting zero-total pairs. Convert operands before subtraction and squaring to avoid overflow. Report valid pair count and insufficient statistical support. This diagnostic is not automatically a p-value or a universal probability. Do not label it as a faithful reproduction of a specific paper's full test without verification. P-values are not a core requirement.
 
-RS: implement the exact grouping, masks, boundary-value handling, transformations, classification and estimator of a documented classical method. The provided specification describes the smoothness example and required outputs, not the complete estimator. Before implementing RS, read the primary reference, write `docs/rs_method.md` with definitions, citations and hand-checked vectors, and ensure the CPU and CUDA variants share identical group semantics. Invalid roots/denominators or insufficient groups must produce an explicit invalid/inconclusive estimate, not a clipped or invented value. If the primary source cannot be accessed, report a blocker; complete the histogram path and do not claim RS completeness. The analysis must never consume the fixture manifest, known payload or cover image. DCT and window-based diagnostic maps are optional, not part of MVP.
+RS: implement the exact grouping, masks, boundary-value handling, transformations, classification and estimator of a documented classical method. The provided specification describes the smoothness example and required outputs, not the complete estimator. Before implementing RS, read the primary reference, write `documents/guides/rs_method.md` with definitions, citations and hand-checked vectors, and ensure the CPU and CUDA variants share identical group semantics. Invalid roots/denominators or insufficient groups must produce an explicit invalid/inconclusive estimate, not a clipped or invented value. If the primary source cannot be accessed, report a blocker; complete the histogram path and do not claim RS completeness. The analysis must never consume the fixture manifest, known payload or cover image. DCT and window-based diagnostic maps are optional, not part of MVP.
 
 Reference starting points retained from the project specification (not newly verified in this design revision):
 
@@ -222,10 +222,10 @@ Multi-GPU on one machine is device-level parallelism; it is not a multi-node dis
 SteganoCUDA/
   CMakeLists.txt
   README.md
-  docs/
-    implementation_context.md
-    rs_method.md
-    experiments.md
+  documents/
+    specifications/     # Project definition and implementation context
+    guides/             # Method, architecture, experiments and validation
+    references/         # Lectures and bibliography
   include/stegano/
     domain/             # Image, configuration, results
     application/        # services, batch, benchmarks

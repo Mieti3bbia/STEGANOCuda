@@ -17,10 +17,18 @@ Università di Camerino · Track 3, Image Processing and Manipulation.
 
 ### Su Google Colab
 
-Apri [SteganoCUDA_Colab.ipynb](notebooks/SteganoCUDA_Colab.ipynb).
-Nella sezione 01 scegli `MODE = "cpu"` oppure `MODE = "cuda"` se hai attivato
-una GPU. Seleziona la revisione Git o lo ZIP dei sorgenti corrispondente
-al notebook. Esegui le celle in ordine.
+Scegli **uno** dei due notebook. Entrambi compilano il progetto ed eseguono
+gli stessi test e benchmark.
+
+| Notebook | Da dove viene il codice |
+| --- | --- |
+| [Con sorgenti inclusi](notebooks/SteganoCUDA_Standalone.ipynb) | Tutto il codice è leggibile nella sezione 05. Puoi usarlo senza accesso al repository e senza caricare altri file. |
+| [Da GitHub](notebooks/SteganoCUDA_Colab.ipynb) | Scarica `main`. Per riprodurre una revisione pubblicata imposta `COMMIT_SHA` con i 40 caratteri del commit. |
+
+In Colab scegli un runtime con una GPU e imposta `MODE = "cuda"` per le prove
+complete su una scheda, oppure `MODE = "cpu"` per quelle CPU. Esegui le celle
+in ordine. Per leggere il codice usato nella prova scegli `MOSTRA = "naive"`
+o `MOSTRA = "ottimizzato"` in **06a**.
 
 - **10** esegue i test. Cerca eventuali `Skipped` nei controlli CUDA.
 - **11a** permette di cambiare matrice, backend, blocchi e ripetizioni senza ricompilare.
@@ -28,10 +36,11 @@ al notebook. Esegui le celle in ordine.
 - **12** misura anche 16 configurazioni CPU e genera grafici, JSON e CSV. `RUN_SCALING` attiva solo la campagna CUDA aggiuntiva.
 - **12b** confronta i quattro backend da 32² a 8192² pixel. Per il confronto completo scegli una GPU e `MODE = "cuda"` nella sezione 01.
 - **12c** misura lo [scheduling delle tile](#scheduling-gpu-m08b) su una GPU. Per concentrarti su M08B puoi lasciare `RUN_COMPARISON = False` in 12b.
-- **13** esporta i risultati. Imposta `DOWNLOAD = True` per scaricare lo ZIP.
+- **13** crea lo ZIP e avvia il download su Colab. Se il browser lo blocca, apri il pannello **File** e scarica lo ZIP dal percorso indicato nella cella. Con `DOWNLOAD = False` il file resta nel runtime.
 
-La [guida Colab](docs/colab_workflow.md) spiega come selezionare i sorgenti,
-ripetere una prova e conservare i risultati.
+La [guida Colab](documents/guides/colab_workflow.md) spiega come ripetere una prova e
+conservare i risultati. Dopo una modifica ai sorgenti, `python scripts/make_standalone.py --package`
+rigenera il notebook autonomo e crea `build/SteganoCUDA-Consegna.zip` con i soli due notebook.
 
 ### In locale con la CPU
 
@@ -59,8 +68,8 @@ calcoli statistici finali anche quando si sceglie un backend CUDA.
 | --- | --- |
 | `0=12 1=3 254=3 255=12` | L'istogramma conta i 30 pixel. Il testo mostra solo le intensità presenti. |
 | `Q=10.8` | Il programma confronta le frequenze delle coppie di valori adiacenti, qui (0, 1) e (254, 255). |
-| `Chi-square=5.4`, `df=1`, `p≈0.02014` | Probabilità di coda superiore secondo il modello del [test chi-quadro](docs/algorithm_traceability.md#chi-square-statistic-and-upper-tail). |
-| `RS estimate≈0.38197` bit/pixel | L'[analisi Regular/Singular](docs/rs_method.md) usa un gruppo di quattro pixel per riga. I sei pixel residui contribuiscono solo all'istogramma. |
+| `Chi-square=5.4`, `df=1`, `p≈0.02014` | Probabilità di coda superiore secondo il modello del [test chi-quadro](documents/guides/algorithm_traceability.md#chi-square-statistic-and-upper-tail). |
+| `RS estimate≈0.38197` bit/pixel | L'[analisi Regular/Singular](documents/guides/rs_method.md) usa un gruppo di quattro pixel per riga. I sei pixel residui contribuiscono solo all'istogramma. |
 
 Ripeti il comando con `tests/fixtures/tiny.pgm`. Le righe di tre pixel
 non contengono gruppi RS completi. Il programma segnala `insufficient_groups`.
@@ -186,10 +195,21 @@ Usa `workers[].claimed_ids` per ricostruire chi ha elaborato ogni immagine.
 
 ### GPU
 
-**Apri prima [launch.cpp](src/execution/launch.cpp) e poi
-[traversal.hpp](include/stegano/execution/traversal.hpp).** Il primo decide
-quanti blocchi e thread lanciare. Il secondo determina quali indici visita
-ciascun thread nel backend ottimizzato.
+Parti da [`CudaBackend::analyze_raw()`](src/compute/cuda/cuda_backend.cu).
+La CPU interroga la scheda, [legge i limiti del kernel](src/compute/cuda/launch_plan.cuh)
+e [calcola griglia e blocchi](src/execution/launch.cpp). Sulla GPU il
+[percorso degli indici](include/stegano/execution/traversal.hpp) stabilisce
+quale elemento visita ciascun thread.
+
+| Percorso | Dove parte il lancio sulla CPU | Cosa confrontare nel kernel GPU |
+| --- | --- | --- |
+| Naive | [`naive_pipeline.cuh`](src/compute/cuda/naive_pipeline.cuh) | [`cursor` e `histogram`](src/compute/cuda/kernels/naive.cuh) aggiornano i contatori globali per ogni pixel. |
+| Ottimizzato | [`Chunk::dispatch`](src/compute/cuda/optimized_pipeline.cuh) | [`shared_histogram` e `reduce`](src/compute/cuda/kernels/optimized.cuh) aggregano i dati prima di scrivere in memoria globale. |
+| Scheduling M08B | [`tiles::execute`](src/compute/cuda/tile_pipeline.cuh) | [`tasks`](src/compute/cuda/kernels/scheduled.cuh) assegna tile ai blocchi con una regola fissa o con una coda dinamica. |
+
+Per vedere cosa rimane uguale, leggi [`gpu::observe_group`](src/compute/cuda/kernels/pixel_ops.cuh).
+Tutti i percorsi classificano gli stessi gruppi RS di quattro pixel.
+Cambia dove accumulano e come combinano i conteggi.
 
 ```mermaid
 classDiagram
@@ -257,7 +277,7 @@ orizzontale è `32 × 16 = 512` pixel. I blocchi possono visitare più tile
 per coprire tutta l'immagine.
 
 Anche senza GPU puoi mettere un breakpoint in [`image_example()`](tests/unit/optimization.cpp)
-ed eseguire `test_optimization` in Debug. La [guida agli indici](docs/execution_configuration.md#dai-pixel-ai-thread)
+ed eseguire `test_optimization` in Debug. La [guida agli indici](documents/guides/execution_configuration.md#dai-pixel-ai-thread)
 segue tutte le visite e mostra come verificarne la copertura.
 
 ## 4. Configurare CUDA
@@ -303,7 +323,7 @@ e la distribuzione del lavoro. I conteggi scientifici devono coincidere.
 | `--reduction-strategy` | Per RS e verifica, `thread` pubblica i totali dei thread, `shared` li combina in memoria condivisa e `shuffle` li scambia nei sottogruppi del warp. |
 
 Le ultime tre opzioni richiedono `cuda-optimized`. Vedi la
-[guida completa](docs/execution_configuration.md#m05-optimized-execution)
+[guida completa](documents/guides/execution_configuration.md#m05-optimized-execution)
 per vincoli, memoria, stream e precedenza delle opzioni.
 
 ### Quando avviene `cudaMalloc`?
@@ -393,8 +413,8 @@ Solo dopo l'assegnazione entrano in gioco i blocchi e i thread descritti nella s
 
 Confronta `planned_ids` e `completed_ids` in `workers`. Un file illeggibile
 lascia una diagnosi nella sua posizione e le altre immagini proseguono.
-Vedi [opzioni e diagramma di sequenza](docs/execution_configuration.md#m06-image-batches)
-e [verifica su Colab](docs/colab_workflow.md#validate-m06-on-colab).
+Vedi [opzioni e diagramma di sequenza](documents/guides/execution_configuration.md#m06-image-batches)
+e [verifica su Colab](documents/guides/colab_workflow.md#validate-m06-on-colab).
 
 ### Ispezionare e copiare un PGM
 
@@ -453,7 +473,7 @@ ottengono **BER = 0, MSE = 0,5 e PSNR ≈ 51,14 dB**.
 `--rate` accetta da 0 a 1 bit/pixel con al massimo nove decimali. Il numero
 di bit viene arrotondato per difetto. Un tasso positivo deve selezionare
 almeno un pixel. Con tasso zero si ottiene un controllo pulito, con BER
-non applicabile e PSNR infinito. Vedi il [protocollo M03](docs/algorithm_traceability.md#m03-controlled-experiments).
+non applicabile e PSNR infinito. Vedi il [protocollo M03](documents/guides/algorithm_traceability.md#m03-controlled-experiments).
 
 | Codice di uscita | Significato |
 | ---: | --- |
@@ -492,7 +512,7 @@ report. `performance.cpu_ms` e `performance.cuda_ms` contengono i campioni,
 la mediana e lo scarto interquartile. `effective.timing_ms` riguarda
 solo l'ultima chiamata.
 
-Nella [prova Performance su Tesla T4](docs/algorithm_traceability.md#performance-colab-validation)
+Nella [prova Performance su Tesla T4](documents/guides/algorithm_traceability.md#performance-colab-validation)
 la matrice era di soli 37 × 11 pixel. Per ciascun backend CUDA il programma
 ha raccolto una nuova serie di misure sulla stessa CPU.
 
@@ -530,7 +550,7 @@ controllo CPU, separato dalle misure sul singolo input.
 ### Confronto CPU e GPU (M07B)
 
 Per capire quando conviene la GPU, esegui la sezione **12b** di
-[Colab](docs/colab_workflow.md#validate-m07b-on-colab) con `RUN_COMPARISON = True`.
+[Colab](documents/guides/colab_workflow.md#validate-m07b-on-colab) con `RUN_COMPARISON = True`.
 Lascia `RUN_SCALING = False`. In locale, con la build CUDA, usa
 
 ```sh
@@ -540,7 +560,7 @@ Lascia `RUN_SCALING = False`. In locale, con la build CUDA, usa
 Il [confronto](benchmarks/README.md#confronto-m07b) analizza gli stessi pixel
 con CPU seriale, CPU a due worker, CUDA naive e CUDA ottimizzata.
 Apri `comparison.csv` per confrontare i tempi. In `break-even.csv` cerca
-`optimized_vs_serial` e `optimized_vs_threaded`. Nella [prova su Tesla T4](docs/algorithm_traceability.md#m07b-colab-validation),
+`optimized_vs_serial` e `optimized_vs_threaded`. Nella [prova su Tesla T4](documents/guides/algorithm_traceability.md#m07b-colab-validation),
 entrambe le varianti CUDA hanno superato la CPU seriale **tra 128×128 e
 256×256 pixel** per entrambe le distribuzioni. A 256×256 lo speedup di CUDA
 ottimizzata è stato 1,95× su dati uniformi e 1,60× su dati sbilanciati.
@@ -561,12 +581,12 @@ le quattro strategie si distinguono così.
 | `cyclic` | I tre blocchi ricevono rispettivamente 0, 3, 6 · 1, 4 · 2, 5. |
 | `dynamic` | Con K = 2, ogni blocco libero prenota la prossima coppia. L'ultima richiesta utile ottiene solo la tile 6. |
 
-Il [diagramma di sequenza](docs/algorithm_traceability.md#m08b-validation)
+Il [diagramma di sequenza](documents/guides/algorithm_traceability.md#m08b-validation)
 mostra quando un blocco chiede altre tile e quando si misurano i tempi.
 Per l'istogramma ogni elemento è un pixel, per RS è un gruppo di quattro
 pixel della stessa riga.
 
-Su [Colab](docs/colab_workflow.md#validate-m08b-on-colab) esegui **12c**
+Su [Colab](documents/guides/colab_workflow.md#validate-m08b-on-colab) esegui **12c**
 con `RUN_SCHEDULING = True`. In locale, con la build CUDA, usa
 
 ```sh
@@ -579,7 +599,7 @@ In [`scheduling.csv`](benchmarks/README.md#scheduling-gpu-m08b), leggi
 lavorato e `controls.csv` per stimare il costo delle richieste. Questi due
 file provengono da lanci separati dalle misure di velocità.
 
-Nella [prova su Tesla T4](docs/algorithm_traceability.md#m08b-colab-validation),
+Nella [prova su Tesla T4](documents/guides/algorithm_traceability.md#m08b-colab-validation),
 a parità di 80 blocchi, la coda dinamica ha battuto entrambe le strategie
 statiche in **5 configurazioni su 18**. Il vantaggio maggiore si vede
 sull'immagine costante con tile 64 × 16. Prenotando 4 tile alla volta,
@@ -624,17 +644,19 @@ La [guida ai benchmark](benchmarks/README.md) spiega come variare un parametro a
 
 ## Roadmap e riferimenti
 
-[M08A](docs/milestones.md#m08a-cpu-threading-and-scheduling) ha superato **22 test CPU**
-in locale e su Colab. La [verifica del 20 dicembre 2026](docs/algorithm_traceability.md#m08a-colab-validation)
+L'[indice dei documenti](documents/README.md) raccoglie guide, specifiche e fonti.
+
+[M08A](documents/guides/milestones.md#m08a-cpu-threading-and-scheduling) ha superato **22 test CPU**
+in locale e su Colab. La [verifica del 20 dicembre 2026](documents/guides/algorithm_traceability.md#m08a-colab-validation)
 ha confermato 16 configurazioni e 160 misure. Con due worker l'analisi di una
 singola immagine ha raggiunto 1,216× rispetto alla CPU seriale. Il batch di
 sette immagini piccole è rimasto vicino alla parità. Con `MODE = "cpu"` il
 notebook esclude i test CUDA anche quando Colab assegna una GPU.
 
-La [validazione M07 su Colab](docs/algorithm_traceability.md#m07-colab-validation)
+La [validazione M07 su Colab](documents/guides/algorithm_traceability.md#m07-colab-validation)
 del 18 dicembre 2026 ha superato **20 test CPU e 4 test CUDA** su una Tesla T4.
 La prova breve ha misurato cinque configurazioni e riconosciuto una richiesta
-equivalente. Il 20 dicembre la [validazione M07B](docs/algorithm_traceability.md#m07b-colab-validation)
+equivalente. Il 20 dicembre la [validazione M07B](documents/guides/algorithm_traceability.md#m07b-colab-validation)
 ha confermato la concordanza dei quattro backend su 18 immagini sintetiche
 con **72 configurazioni e 2.160 misure**.
 La scalabilità su più GPU resta da misurare. Il test `cuda.multi_gpu`
@@ -642,9 +664,9 @@ richiede due GPU fisiche ed è stato saltato.
 
 | Fase | Stato |
 | --- | --- |
-| [M08B.1–M08B.7](docs/milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling) | [Validata su una T4](docs/algorithm_traceability.md#m08b-colab-validation) con 36 configurazioni e 1.080 misure. Consulta il [protocollo per il paper](docs/experiments.md#m08b-scheduling-study). |
-| [M09](docs/milestones.md#m09-final-integration) | Integrare i componenti e verificare la riproducibilità. |
+| [M08B.1–M08B.7](documents/guides/milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling) | [Validata su una T4](documents/guides/algorithm_traceability.md#m08b-colab-validation) con 36 configurazioni e 1.080 misure. Consulta il [protocollo per il paper](documents/guides/experiments.md#m08b-scheduling-study). |
+| [M09](documents/guides/milestones.md#m09-final-integration) | Integrare i componenti e verificare la riproducibilità. |
 
 - **Codice** · [Interfacce](include/stegano/) · [Implementazioni](src/) · [Test](tests/) · [Script di build](scripts/)
 - **Esperimenti** · [Configurazioni](benchmarks/README.md) · [Dati locali](data/README.md) · [Risultati](results/README.md)
-- **Ricerca** · [Specifiche](Documents/) · [Bibliografia](References/Papers/README.md) · [Fonti verificate](docs/source_inventory.md) · [Tracciabilità degli algoritmi](docs/algorithm_traceability.md)
+- **Ricerca** · [Specifiche](documents/specifications/) · [Bibliografia](documents/references/Papers/README.md) · [Fonti verificate](documents/guides/source_inventory.md) · [Tracciabilità degli algoritmi](documents/guides/algorithm_traceability.md)

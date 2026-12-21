@@ -26,8 +26,9 @@ double elapsed(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
-// A worker reserves its entire group before decoding. Partial reservations
-// could deadlock two workers trying to fill their respective packed uploads.
+// Il limite di immagini in volo è comune a tutti i worker. Prenotando l'intero gruppo prima di
+// decodificarlo evitiamo che due worker, ognuno con una prenotazione parziale, attendano a
+// vicenda gli ultimi posti necessari a riempire il trasferimento.
 class Capacity {
     std::mutex mutex_;
     std::condition_variable changed_;
@@ -71,8 +72,8 @@ public:
     };
 };
 
-// Validate ownership before starting threads. Every writer has a distinct
-// worker record and a disjoint set of preallocated, stable result slots.
+// Controlliamo chi può scrivere i risultati prima di avviare i thread. Ogni worker ha il
+// proprio record e gli ID indicizzano posizioni preallocate che rimangono stabili.
 void assign_owners(const BatchPlan& plan, BatchResult& result) {
     if (!plan.batch_size || plan.workers.empty() || !plan.image_count || plan.image_count != result.jobs.size()) {
         throw std::invalid_argument("invalid batch size, workers or input count");
@@ -204,8 +205,9 @@ void run_worker(const WorkerPlan& plan, const std::vector<ImageJob>& jobs, std::
                 Capacity& capacity, WorkerResult& worker, std::vector<JobResult>& results, bool check_now) {
     const auto start = Clock::now();
     try {
-        // The CUDA constructor selects the device on this host thread.
-        // Backend, streams and persistent buffers are destroyed here too.
+        // Il costruttore CUDA seleziona la GPU sul thread host corrente. L'ordinale e l'UUID
+        // devono corrispondere al piano. Anche gli stream e i buffer persistenti vengono
+        // distrutti su questo thread, prima di uscire dal worker.
         auto backend = compute::make_backend(plan.config);
         const auto* device = backend->device_run();
         if (plan.device.has_value() != (device != nullptr) ||
@@ -286,6 +288,9 @@ bool BatchResult::ok() const {
         [](const auto& worker) { return worker.error.empty(); });
 }
 
+// M06 · Un thread host per worker del piano. In modalità packed una GPU riceve più immagini con
+// una copia unica, ma mantiene i contatori separati. La capacità condivisa limita le immagini
+// contemporaneamente in memoria anche quando i worker hanno velocità diverse.
 static void run_assigned(const BatchPlan& plan, const std::vector<ImageJob>& jobs,
                          Capacity& capacity, BatchResult& result) {
     std::vector<std::thread> threads;
@@ -312,6 +317,8 @@ static void run_assigned(const BatchPlan& plan, const std::vector<ImageJob>& job
         throw;
     }
     for (auto& thread : threads) thread.join();
+    // La durata complessiva termina dopo il join dell'ultimo worker. Sommare le singole durate
+    // conterebbe più volte le porzioni di lavoro che si sovrappongono.
     result.wall_ms = elapsed(start);
 }
 

@@ -1,8 +1,7 @@
 #include "stegano/compute/cpu_serial_backend.hpp"
 #include "../trial_map.hpp"
+#include "operations.hpp"
 
-#include <algorithm>
-#include <cstdlib>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -82,26 +81,12 @@ domain::RawFidelity CpuSerialBackend::verify_fixture(const domain::Image& cover,
     TrialSequence sequence(config, cover);
     const auto& original = cover.pixels();
     const auto& observed = test.pixels();
-    if (cover.width() != test.width() || cover.height() != test.height() ||
-        observed.size() != original.size()) {
-        throw std::invalid_argument("incompatible image dimensions");
-    }
+    cpu::validate_pair(cover, test);
 
     domain::RawFidelity raw;
     for (std::size_t i = 0; i < original.size(); ++i) {
         const auto sample = sequence.next(original[i], original.size() - i);
-        if (sample.selected && ((observed[i] ^ sample.expected) & 1)) {
-            ++raw.bit_errors;
-        }
-        if (observed[i] != sample.expected) {
-            ++raw.unexpected_pixels;
-        }
-        const auto delta = static_cast<unsigned>(std::abs(original[i] - observed[i]));
-        if (delta != 0) {
-            ++raw.changed_pixels;
-        }
-        raw.squared_error_sum += delta * delta;
-        raw.max_abs_difference = std::max(raw.max_abs_difference, delta);
+        cpu::record_sample(raw, original[i], observed[i], sample.expected, sample.selected);
     }
     return raw;
 }

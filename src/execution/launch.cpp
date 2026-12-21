@@ -28,9 +28,9 @@ void bound(std::uint64_t value, std::uint64_t max, const char* field) {
     }
 }
 
-// Dynamic shared memory belongs to one block. A replicated histogram
-// scales with the number of bins, a shared reduction with the thread count.
-// Only the latter can fit a smaller budget by reducing an automatic block.
+// La memoria condivisa si dimensiona per blocco. Un istogramma replicato dipende da bin,
+// padding e repliche. Una riduzione shared dipende dal numero di thread, quindi un blocco
+// automatico più piccolo può ridurne la richiesta.
 bool shared_fits(Launch& p, const DeviceLimits& d, std::uint64_t threads, bool fixed) {
     const auto& t = p.tuning;
     std::uint64_t slots{};
@@ -49,9 +49,9 @@ bool shared_fits(Launch& p, const DeviceLimits& d, std::uint64_t threads, bool f
         ", required " + std::to_string(p.required_bytes) + ", supported up to " + std::to_string(max));
 }
 
-// Decide blockDim before gridDim. An explicit block must fit as supplied.
-// For an automatic block, halve the longer axis until at least one block
-// can reside on an SM with this kernel's actual shared memory reservation.
+// Prima si determina blockDim. Il blocco esplicito deve essere ammissibile così com'è. Per il
+// blocco automatico dimezziamo l'asse maggiore finché almeno un blocco può risiedere su uno SM
+// con le risorse richieste dal kernel.
 void resolve_block(Launch& plan, const std::optional<BlockChoice>& request,
                    const DeviceLimits& device, const DynamicResidency& resident_blocks) {
     plan.automatic_block = !request;
@@ -95,9 +95,9 @@ void resolve_block(Launch& plan, const std::optional<BlockChoice>& request,
     }
 }
 
-// This is the single definition of the region covered by one block visit.
-// A 16 x 16 block normally visits 16 x 16 items, or 32 x 16 when E = 2.
-// Explicit tiles have their own dimensions, independent of the block.
+// Dimensione della regione visitata dal blocco. Un blocco 16 × 16 normalmente copre 16 × 16
+// elementi, oppure 32 × 16 con due elementi per thread. Le tile esplicite hanno dimensioni
+// indipendenti.
 Mapping make_mapping(const Launch& plan) {
     const auto& tuning = plan.tuning;
     const auto width = tuning.tile_width ? tuning.tile_width :
@@ -127,8 +127,8 @@ void validate_grid(const GridChoice& choice, bool spatial, const DeviceLimits& d
     }
 }
 
-// An automatic axis normally launches one block per tile. A manual axis
-// keeps its requested count. Mapping::visit handles any remaining tiles.
+// Un asse automatico normalmente prevede un blocco per tile. Un asse manuale conserva la misura
+// richiesta. Nel percorso ottimizzato Mapping::visit copre anche le tile eccedenti la griglia.
 void resolve_grid(Launch& p, const GridChoice& choice, const DeviceLimits& device) {
     validate_grid(choice, p.spatial, device);
     p.mode = choice.mode;
@@ -169,7 +169,7 @@ void resolve_grid(Launch& p, const GridChoice& choice, const DeviceLimits& devic
 
 void resolve_tuning(Launch& p, const ExecutionConfig& config, const DeviceLimits& device) {
     const auto kernel = p.kernel;
-    p.tuning = config.tuning.at(static_cast<std::size_t>(kernel));
+    p.tuning = config.tuning_for(kernel);
     auto& t = p.tuning;
     if (kernel == Kernel::histogram && t.aggregation == Aggregation::none) t.aggregation = Aggregation::block;
     if ((kernel == Kernel::rs || kernel == Kernel::fidelity) && t.reduction == Reduction::none) {
@@ -184,8 +184,8 @@ void resolve_tuning(Launch& p, const ExecutionConfig& config, const DeviceLimits
     }
 }
 
-// Theoretical residence on a single SM. A partial warp still occupies a
-// full slot. The launch size alone cannot tell us measured occupancy.
+// Stima teorica dei warp residenti per SM. Anche un warp parziale occupa uno slot. L'occupancy
+// effettiva si misura separatamente con il profiler.
 void record_occupancy(Launch& p, const DeviceLimits& device) {
     p.max_warps_per_sm = device.threads_per_sm / device.warp_size;
     p.warps_per_block = p.threads_per_block / device.warp_size +
@@ -212,8 +212,8 @@ Launch resolve(const ExecutionConfig& config, Kernel kernel, std::uint64_t width
     if (limits.static_shared_bytes > device.shared_bytes) {
         bound(limits.static_shared_bytes, device.shared_bytes, "static shared bytes");
     }
-    const auto& local = config.overrides.at(static_cast<std::size_t>(kernel));
-    // A dense merge has its own 1D domain, independent of the image grid.
+    const auto& local = config.overrides_for(kernel);
+    // Il merge visita 256 bin in 1D, indipendentemente da forma e dimensioni dell'immagine.
     const KernelConfig merge_defaults;
     const auto& base = kernel == Kernel::merge ? merge_defaults : config.defaults;
     Launch p;
@@ -222,14 +222,15 @@ Launch resolve(const ExecutionConfig& config, Kernel kernel, std::uint64_t width
     p.spatial = local.spatial.value_or(base.spatial.value_or(false));
     if (config.backend == "cuda-optimized") resolve_tuning(p, config, device);
 
-    // Per row, skip the last 0..3 pixels that cannot form a full RS group.
-    // Dividing after flattening would incorrectly join two adjacent rows.
+    // Il kernel definisce l'unità di lavoro. Con 37 × 11 pixel l'istogramma ha 407 elementi. RS
+    // ha floor(37 / 4) × 11 = 99 gruppi. Dividere per quattro dopo aver appiattito l'immagine
+    // mescolerebbe pixel di righe diverse.
     p.columns = kernel == Kernel::rs ? width / 4 : width;
     p.rows = height;
     p.work_items = checked_product(p.columns, p.rows, "work items");
 
-    // Order matters. Resource limits may change the block size, which in
-    // turn changes tile coverage and therefore the automatic grid.
+    // L'ordine è importante. I limiti della GPU possono modificare la dimensione automatica del
+    // blocco. Da questa dipendono la copertura della tile e poi la dimensione della griglia.
     resolve_block(p, local.block ? local.block : base.block, device, resident_blocks);
     resolve_grid(p, local.grid.value_or(base.grid.value_or(GridChoice{})), device);
     record_occupancy(p, device);

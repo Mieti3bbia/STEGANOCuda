@@ -91,6 +91,18 @@ struct ExecutionConfig {
     std::array<Optimization, 5> tuning{};
     MemoryConfig memory;
     CpuConfig cpu;
+
+    // Keep the enum-to-array mapping here. Kernel-specific overrides may
+    // still be empty until resolve() combines them with the common defaults.
+    KernelConfig& overrides_for(Kernel k) { return overrides.at(static_cast<std::size_t>(k)); }
+    const KernelConfig& overrides_for(Kernel k) const { return overrides.at(static_cast<std::size_t>(k)); }
+    Optimization& tuning_for(Kernel k) { return tuning.at(static_cast<std::size_t>(k)); }
+    const Optimization& tuning_for(Kernel k) const { return tuning.at(static_cast<std::size_t>(k)); }
+
+    // M08B sets the same schedule for histogram and RS, even if RS is empty.
+    bool uses_tile_schedule() const {
+        return tuning_for(Kernel::histogram).schedule != TileSchedule::legacy;
+    }
 };
 
 ExecutionConfig parse_config(const Options& options, Operation operation);

@@ -315,24 +315,16 @@ void single(Options& opts, Budget budget, execution::Performance policy, bool me
 // A measurement process revalidates the same request on the current device.
 int benchmark_point(execution::Options request) {
     const auto start = Clock::now();
-    const auto required = [&](const char* key) {
-        auto value = request.extract(key);
-        if (value.empty()) throw std::invalid_argument(std::string("missing ") + key);
-        return std::move(value.mapped());
-    };
-    const auto phase = required("--phase");
-    const auto algorithm = required("--algorithm");
+    const auto phase = take(request, "--phase", true);
+    const auto algorithm = take(request, "--algorithm", true);
     if (phase != "plan" && phase != "measure") throw std::invalid_argument("invalid benchmark phase");
     if (algorithm != "analyze" && algorithm != "generate" && algorithm != "verify" && algorithm != "batch")
         throw std::invalid_argument("unsupported algorithm " + algorithm);
     for (const auto* key : {"--output", "--format", "--execution-output"}) {
         if (request.count(key)) throw std::invalid_argument(std::string("invalid case option ") + key);
     }
-    execution::Performance policy;
-    policy.repetitions = static_cast<unsigned>(execution::unsigned_value(required("--repetitions"), "--repetitions", 1000));
-    policy.warmup = static_cast<unsigned>(execution::unsigned_value(required("--warmup"), "--warmup", 100));
-    policy.validate();
-    const Budget budget{execution::unsigned_value(required("--max-bytes"), "--max-bytes", SIZE_MAX)};
+    auto policy = benchmark_timing(request);
+    const Budget budget{execution::unsigned_value(take(request, "--max-bytes", true), "--max-bytes", SIZE_MAX)};
     const auto limit = std::min<std::uint64_t>(4096, budget.limit / 16384);
     if (const auto list = request.find("--input-list"); list != request.end() &&
         std::filesystem::file_size(list->second) > budget.limit)

@@ -206,13 +206,13 @@ ExecutionConfig parse_config(const Options& options, Operation operation) {
     config.defaults = scope(pending, "--");
     const auto kernels = primary_kernels(operation);
     for (auto k : kernels) {
-        config.overrides[static_cast<std::size_t>(k)] = scope(pending, std::string("--") + name(k) + "-");
+        config.overrides_for(k) = scope(pending, std::string("--") + name(k) + "-");
     }
     if (config.backend == "cuda-optimized") {
         parse_optimization(options, pending, config, kernels);
         if (operation == Operation::analyze &&
-            config.tuning.at(static_cast<std::size_t>(Kernel::histogram)).aggregation == Aggregation::partial) {
-            auto& merge = config.overrides.at(static_cast<std::size_t>(Kernel::merge));
+            config.tuning_for(Kernel::histogram).aggregation == Aggregation::partial) {
+            auto& merge = config.overrides_for(Kernel::merge);
             merge = scope(pending, "--merge-");
             if (merge.spatial.value_or(false)) {
                 throw std::invalid_argument("the histogram merge uses 1d bin indices");

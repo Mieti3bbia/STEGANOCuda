@@ -1,8 +1,8 @@
 #include "stegano/compute/cpu_serial_backend.hpp"
+#include "operations.hpp"
 
 #include <cstdlib>
 #include <limits>
-#include <stdexcept>
 
 namespace stegano::compute {
 namespace {
@@ -34,7 +34,7 @@ void observe(int a, int b, int c, int d, domain::RsTally& positive, domain::RsTa
 
 // Share only the arithmetic for one complete group. The serial row walk
 // remains an independent reference for the threaded index mapping.
-void observe_group(const std::uint8_t* v, domain::RsCounts& rs) {
+void cpu::observe_group(const std::uint8_t* v, domain::RsCounts& rs) {
     observe(v[0], v[1], v[2], v[3], rs.observed_positive, rs.observed_negative);
     observe(v[0] ^ 1, v[1] ^ 1, v[2] ^ 1, v[3] ^ 1, rs.inverted_positive, rs.inverted_negative);
 }
@@ -44,9 +44,7 @@ domain::RawAnalysis CpuSerialBackend::analyze_raw(const domain::Image& image) {
                   "image size must fit the histogram counters");
     const auto& pixels = image.pixels();
     const auto width = image.width();
-    if (pixels.size() != domain::Image::checked_pixel_count(width, image.height())) {
-        throw std::invalid_argument("incomplete image for analysis");
-    }
+    cpu::validate_image(image);
 
     domain::RawAnalysis raw;
     for (auto sample : pixels) {
@@ -62,7 +60,7 @@ domain::RawAnalysis CpuSerialBackend::analyze_raw(const domain::Image& image) {
     for (std::size_t row = 0; row < pixels.size(); row += width) {
         for (std::size_t col = 0; col < columns; col += stride) {
             const auto* v = pixels.data() + row + col;
-            observe_group(v, rs);
+            cpu::observe_group(v, rs);
         }
     }
     return raw;

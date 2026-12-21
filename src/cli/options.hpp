@@ -30,5 +30,8 @@ Options parse(int argc, char** argv);
 Options parse_workload(std::string_view command, execution::Options flags,
                        std::optional<std::size_t> benchmark_job_limit = {});
 execution::Options read_flags(int argc, char** argv);
+// Both entry points consume their own flags before parsing backend options.
+std::string take(execution::Options& flags, const char* key, bool required = false);
+execution::Performance benchmark_timing(execution::Options& flags);
 
 } // namespace stegano::cli
