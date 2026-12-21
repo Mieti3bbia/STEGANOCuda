@@ -95,6 +95,13 @@ void preview(JsonObject& out, Backend& backend, Operation op, const std::set<Siz
         const auto [width, height] = shapes[i];
         backend.preview(op, width, height);
         const auto* run = backend.device_run();
+        // The extra diagnostic pass stores an owner per tile and block
+        // statistics. Include the host copies and their JSON representation.
+        for (const auto& p : run->launches) {
+            if (!p.tuning.trace_assignments) continue;
+            budget.reserve(checked_product(p.mapping.tiles(), 48, "tile traces"));
+            budget.reserve(checked_product(p.blocks, 256, "tile block records"));
+        }
         entry.field("width", width);
         entry.field("height", height);
         entry.object("effective", [&](JsonObject& effective) {
@@ -111,6 +118,10 @@ void intervals(JsonObject& out, const execution::Timings& t) {
     out.field("allocation_ms", t.allocation_ms);
     out.field("h2d_ms", t.upload_ms);
     out.field("kernel_ms", t.kernels_ms);
+    if (t.histogram_ms) {
+        out.field("histogram_ms", t.histogram_ms);
+        out.field("rs_ms", t.rs_ms);
+    }
     out.field("d2h_ms", t.download_ms);
     out.field("compute_path_ms", t.compute_path_ms);
 }

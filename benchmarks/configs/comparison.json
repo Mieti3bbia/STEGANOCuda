@@ -1,0 +1,21 @@
+{
+  "schema": "steganocuda.benchmark.v1",
+  "limits": {"max-cases": 128, "max-seconds": 1200, "max-bytes": 536870912},
+  "defaults": {"warmup": 3, "repetitions": 30},
+  "comparison": {
+    "sides": [32, 64, 128, 256, 512, 1024, 2048, 4096, 8192],
+    "distributions": ["uniform", "skewed"],
+    "seed": 42
+  },
+  "cases": [
+    {"id": "serial", "options": {"backend": "cpu"}},
+    {"id": "threaded", "options": {
+      "backend": "cpu-threaded", "cpu-threads": 2, "schedule": "static", "chunk-size": 4096
+    }},
+    {"id": "naive", "options": {"backend": "cuda-naive", "device": 0, "threads-per-block": 256}},
+    {"id": "optimized", "options": {
+      "backend": "cuda-optimized", "device": 0, "threads-per-block": 256,
+      "aggregation-strategy": "block", "reduction-strategy": "shuffle"
+    }}
+  ]
+}

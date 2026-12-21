@@ -61,18 +61,22 @@ __global__ void warp_histogram(Mapping work, const Pixel* data, Count* bins, uns
     });
 }
 
-__global__ void shared_histogram(Mapping work, const Pixel* data, Count* bins, Count* partials,
-                                 unsigned replicas, unsigned pitch) {
-    extern __shared__ Count hist[];
+// Both traversal policies use the same per-block counters. Clear once
+// before the first tile and flush once after the last tile of this block.
+__device__ inline Count* clear_histogram(Count* hist, unsigned replicas, unsigned pitch) {
     const unsigned tid = rank();
     // All threads cooperate to clear the block's replicas, even when the
     // tile only partly overlaps the image. No early return before a barrier.
     for (unsigned i = tid; i < replicas * pitch; i += size()) hist[i] = 0;
     __syncthreads();
     // pitch includes padding. A pixel value still selects one of 256 bins.
-    Count* local = hist + (tid % replicas) * pitch;
-    traverse(work, [&](Count i) { atomicAdd(local + data[i], 1ULL); });
+    return hist + (tid % replicas) * pitch;
+}
+
+__device__ inline void flush_histogram(const Count* hist, Count* bins, Count* partials,
+                                       unsigned replicas, unsigned pitch) {
     __syncthreads();
+    const unsigned tid = rank();
 
     // After counting, divide the bins among the threads. Each bin gets one
     // writer per block, either into a private row or via a global atomic.
@@ -83,6 +87,14 @@ __global__ void shared_histogram(Mapping work, const Pixel* data, Count* bins, C
         if (partials) partials[block * 256 + bin] = total;
         else if (total) atomicAdd(bins + bin, total);
     }
+}
+
+__global__ void shared_histogram(Mapping work, const Pixel* data, Count* bins, Count* partials,
+                                 unsigned replicas, unsigned pitch) {
+    extern __shared__ Count hist[];
+    auto* local = clear_histogram(hist, replicas, pitch);
+    traverse(work, [&](Count i) { atomicAdd(local + data[i], 1ULL); });
+    flush_histogram(hist, bins, partials, replicas, pitch);
 }
 
 // One owner per output bin. Neighbouring lanes read consecutive counters.
@@ -175,17 +187,18 @@ __device__ inline void observe(Count* counts, int a, int b, int c, int d) {
     classify(counts + 3, base, naive::variation(a, b - db, c - dc, d));
 }
 
+__device__ inline void observe_group(Count* values, const Pixel* data, Count width, Count i) {
+    // i counts groups, not bytes. Never join a row tail to the next row.
+    const Count groups = width / 4;
+    const auto* v = data + (i / groups) * width + (i % groups) * 4;
+    observe(values, v[0], v[1], v[2], v[3]);
+    observe(values + 6, v[0] ^ 1, v[1] ^ 1, v[2] ^ 1, v[3] ^ 1);
+}
+
 __global__ void rs(Mapping work, const Pixel* data, Count width, Count* counts,
                    Method method, unsigned subgroup) {
     Count values[12]{};
-    const Count groups = width / 4;
-    traverse(work, [&](Count i) {
-        // i counts groups, not bytes. Convert back to a full image row,
-        // skipping trailing pixels before starting the next group row.
-        const auto* v = data + (i / groups) * width + (i % groups) * 4;
-        observe(values, v[0], v[1], v[2], v[3]);
-        observe(values + 6, v[0] ^ 1, v[1] ^ 1, v[2] ^ 1, v[3] ^ 1);
-    });
+    traverse(work, [&](Count i) { observe_group(values, data, width, i); });
     // A thread can visit zero, one or several groups. Reduce only after
     // every thread has finished its local counts, including idle threads.
     reduce(values, counts, method, subgroup);

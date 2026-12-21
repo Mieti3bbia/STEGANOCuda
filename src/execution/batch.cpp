@@ -136,6 +136,8 @@ void configure_cuda(BatchPlan& plan, Options flags, const std::vector<DeviceIden
         }
         try {
             worker.config = parse_config(settings, Operation::analyze);
+            if (worker.config.tuning[0].schedule != TileSchedule::legacy)
+                throw std::invalid_argument("--tile-schedule is only available for single-image analyze");
             if (worker.batched && worker.config.memory.chunk_rows) {
                 throw std::invalid_argument("batched transfers require whole images, remove --chunk-rows");
             }

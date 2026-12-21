@@ -1,0 +1,14 @@
+{
+  "schema": "steganocuda.benchmark.v1",
+  "limits": {"max-cases": 64, "max-seconds": 1200, "max-bytes": 536870912},
+  "defaults": {
+    "width": 2049, "height": 1027, "block-dim": "32,8", "device": 0,
+    "warmup": 3, "repetitions": 30
+  },
+  "scheduling": {"tiles": [[64, 16], [128, 32]], "chunks": [1, 4, 16], "blocks": 80},
+  "cases": [
+    {"id": "constant", "options": {"synthetic": "constant", "intensity": 0}},
+    {"id": "uniform", "options": {"synthetic": "uniform", "seed": 42}},
+    {"id": "mixed", "options": {"synthetic": "mixed", "seed": 42}}
+  ]
+}

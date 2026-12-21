@@ -161,6 +161,37 @@ void parse_optimization(const Options& source, Options& pending, ExecutionConfig
         if (k == Kernel::rs || k == Kernel::fidelity) t.reduction = parse_reduction(opts);
         parse_resources(opts, t);
     }
+    if (kernels.front() != Kernel::histogram || !pending.count("--tile-schedule")) return;
+    const auto policy = pending.extract("--tile-schedule").mapped();
+    TileSchedule schedule;
+    if (policy == "per-tile") schedule = TileSchedule::per_tile;
+    else if (policy == "contiguous") schedule = TileSchedule::contiguous;
+    else if (policy == "cyclic") schedule = TileSchedule::cyclic;
+    else if (policy == "dynamic") schedule = TileSchedule::dynamic;
+    else throw std::invalid_argument("--tile-schedule expects per-tile, contiguous, cyclic or dynamic");
+    const auto& m = config.memory;
+    if (m.streams != 1 || m.chunk_rows || m.pinned || m.asynchronous ||
+        config.tuning[0].aggregation != Aggregation::block) {
+        throw std::invalid_argument("tile scheduling requires block aggregation and one synchronous pageable image");
+    }
+    unsigned chunk = 1;
+    if (pending.count("--tiles-per-claim")) {
+        if (schedule != TileSchedule::dynamic) throw std::invalid_argument("--tiles-per-claim requires dynamic scheduling");
+        chunk = positive(pending.extract("--tiles-per-claim").mapped(), "--tiles-per-claim");
+    }
+    const bool trace = pending.count("--trace-assignments") &&
+        choice(pending.extract("--trace-assignments").mapped(), "--trace-assignments", "on", "off");
+    for (auto k : kernels) {
+        auto& t = config.tuning.at(static_cast<std::size_t>(k));
+        if (!t.tile_width) throw std::invalid_argument("--tile-schedule requires --traversal tiled for both kernels");
+        const auto& local = config.overrides.at(static_cast<std::size_t>(k));
+        const auto mode = local.grid.value_or(config.defaults.grid.value_or(GridChoice{})).mode;
+        if (mode != (schedule == TileSchedule::per_tile ? GridMode::automatic : GridMode::manual))
+            throw std::invalid_argument("per-tile requires auto grid, persistent schedules require --num-blocks or --grid-dim");
+        t.schedule = schedule;
+        t.tiles_per_claim = chunk;
+        t.trace_assignments = trace;
+    }
 }
 
 Bands partition(std::uint64_t height, const MemoryConfig& m, unsigned copy_engines) {

@@ -29,7 +29,7 @@ inline void check(cudaError_t code, const char* action) {
 }
 
 // These are per-stream intervals, never added together to infer wall time.
-enum Point { upload_begin, upload_end, kernels_begin, kernels_end, download_begin, download_end };
+enum Point { upload_begin, upload_end, kernels_begin, kernels_end, download_begin, download_end, histogram_end };
 class Events {
 public:
     Events() = default;
@@ -39,13 +39,26 @@ public:
         for (auto e : events_) if (e) cudaEventDestroy(e);
     }
     void create() {
-        for (auto& e : events_) if (!e) check(cudaEventCreate(&e), "create timing event");
+        for (unsigned i = 0; i < histogram_end; ++i)
+            if (!events_[i]) check(cudaEventCreate(&events_[i]), "create timing event");
+    }
+    void split_kernels() {
+        if (!events_[histogram_end]) check(cudaEventCreate(&events_[histogram_end]), "create histogram event");
     }
     void mark(Point index, cudaStream_t stream = nullptr) {
         check(cudaEventRecord(events_[index], stream), "record timing event");
     }
     void wait(Point index) const {
         check(cudaEventSynchronize(events_[index]), "complete CUDA phase");
+    }
+    double kernel_duration() const {
+        wait(kernels_end);
+        return duration(kernels_begin, kernels_end);
+    }
+    void collect_tiles(execution::Timings& timing, bool has_rs) const {
+        collect(timing);
+        timing.histogram_ms = has_rs ? duration(kernels_begin, histogram_end) : timing.kernels_ms;
+        if (has_rs) timing.rs_ms = duration(histogram_end, kernels_end);
     }
     void collect(execution::Timings& timing) const {
         wait(download_end);
@@ -55,7 +68,7 @@ public:
     }
 
 private:
-    std::array<cudaEvent_t, 6> events_{};
+    std::array<cudaEvent_t, histogram_end + 1> events_{};
     double duration(Point first, Point last) const {
         float ms{};
         check(cudaEventElapsedTime(&ms, events_[first], events_[last]), "read CUDA timing");

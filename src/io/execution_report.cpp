@@ -40,6 +40,13 @@ void tuning_json(JsonObject& out, const Launch& p) {
     const auto& t = p.tuning;
     out.field("instances", p.instances);
     out.field("traversal", t.tile_width ? "tiled" : "stride");
+    if (t.schedule != TileSchedule::legacy) {
+        out.field("tile_schedule", name(t.schedule));
+        out.field("tile_count", p.mapping.tiles());
+        out.field("trace_assignments", t.trace_assignments);
+        if (t.schedule == TileSchedule::dynamic) out.field("tiles_per_claim", t.tiles_per_claim);
+        else out.null("tiles_per_claim");
+    }
     if (t.tile_width) {
         out.field("tile_width", t.tile_width);
         out.field("tile_height", t.tile_height);
@@ -80,8 +87,14 @@ void launch_json(JsonObject& out, const Launch& p, bool optimized, bool preview)
     out.field("threads_per_block", p.threads_per_block);
     out.field("blocks", p.blocks);
     out.field("launched_threads", p.threads);
-    out.field("threads_with_work", work.threads_with_work);
-    out.field("max_items_per_thread", work.max_items_per_thread);
+    if (p.tuning.schedule == TileSchedule::legacy) {
+        out.field("threads_with_work", work.threads_with_work);
+        out.field("max_items_per_thread", work.max_items_per_thread);
+    } else {
+        // The rectangular grid-stride formula does not model a queue.
+        out.null("threads_with_work");
+        out.null("max_items_per_thread");
+    }
     out.field("thread_efficiency", work.thread_efficiency);
     out.field("load_balance_efficiency", work.load_balance_efficiency);
     out.field("warps_per_block", p.warps_per_block);
@@ -194,6 +207,10 @@ void device_policy(JsonObject& out, const DeviceRun& d, bool optimized, std::str
         times.field("allocation_wall", d.timings.allocation_ms);
         times.field("h2d_event_sum", d.timings.upload_ms);
         times.field("kernel_event_sum", d.timings.kernels_ms);
+        if (d.timings.histogram_ms) {
+            times.field("histogram_event", d.timings.histogram_ms);
+            times.field("rs_event", d.timings.rs_ms);
+        }
         times.field("d2h_event_sum", d.timings.download_ms);
     });
 }
@@ -246,6 +263,29 @@ void detail::effective_json(JsonObject& out, std::string_view backend, const exe
     if (run) {
         out.object("device", [&](JsonObject& device) { device_json(device, *run); });
         device_policy(out, *run, optimized, command);
+        if (!run->launches.empty() && run->launches.front().tuning.schedule != TileSchedule::legacy) {
+            out.field("cuda_naive_check", run->tile_reference_checked ? "passed" : "unverified");
+            out.objects("assignment_traces", run->tile_traces.size(), [&](JsonObject& t, std::size_t i) {
+                const auto& p = run->launches.at(i);
+                const auto& trace = run->tile_traces[i];
+                t.field("kernel", name(p.kernel));
+                t.field("scope", "separate_diagnostic");
+                t.field("unit", p.kernel == Kernel::histogram ? "pixels" : "groups");
+                t.numbers("owners", trace.owners);
+                t.numbers("tiles_per_block", trace.tiles);
+                t.numbers("items_per_block", trace.items);
+                t.numbers("attempts_per_block", trace.attempts);
+                t.field("idle_blocks", trace.idle);
+                t.field("successful_claims", trace.successful);
+                t.field("exhausted_claims", trace.exhausted);
+                t.field("queue_atomics", trace.successful + trace.exhausted);
+                t.field("shared_bin_atomics", p.kernel == Kernel::histogram ? p.work_items : 0);
+                t.field("load_balance_efficiency", trace.balance);
+                t.field("imbalance", trace.imbalance);
+                t.field("coefficient_of_variation", trace.cv);
+                t.numbers("control_ms", trace.control_ms);
+            });
+        }
     } else {
         out.null("device");
     }
@@ -313,7 +353,22 @@ std::string ReportWriter::performance_text(const execution::Performance& p, cons
     if (p.speedup) out << *p.speedup << "x";
     else out << "unavailable (timer resolution)";
     out << "\nParallel efficiency unavailable (one GPU)\n";
-    for (const auto& k : device->launches) {
+    for (std::size_t i = 0; i < device->launches.size(); ++i) {
+        const auto& k = device->launches[i];
+        if (k.tuning.schedule != execution::TileSchedule::legacy) {
+            out << execution::name(k.kernel) << " schedule=" << execution::name(k.tuning.schedule)
+                << "  tiles=" << k.mapping.tiles() << "  blocks=" << k.blocks;
+            if (k.tuning.schedule == execution::TileSchedule::dynamic)
+                out << "  tiles/claim=" << k.tuning.tiles_per_claim;
+            if (!k.work_items) out << "  no work";
+            else if (i < device->tile_traces.size()) {
+                const auto& trace = device->tile_traces[i];
+                out << "  separate diagnostic: idle blocks=" << trace.idle;
+                if (trace.balance) out << "  block load balance=" << 100.0 * *trace.balance << '%';
+            }
+            out << '\n';
+            continue;
+        }
         out << execution::name(k.kernel) << " thread efficiency=";
         if (k.threads) {
             const auto work = execution::work_distribution(k);

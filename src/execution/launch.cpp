@@ -153,6 +153,14 @@ void resolve_grid(Launch& p, const GridChoice& choice, const DeviceLimits& devic
         return;
     }
     p.blocks = checked_product(p.grid.x, p.grid.y, "blocks");
+    if (p.tuning.schedule != TileSchedule::legacy) {
+        if (p.tuning.schedule == TileSchedule::per_tile && p.blocks != p.mapping.tiles())
+            throw InvalidLaunch("per-tile grid exceeds the device limit");
+        if (p.blocks > UINT32_MAX || p.mapping.tiles() > UINT64_MAX - p.blocks)
+            throw InvalidLaunch("tile queue or flattened block ID would overflow");
+        if (p.tuning.trace_assignments && (p.mapping.tiles() > 1048576 || p.blocks > 1048576))
+            throw InvalidLaunch("trace exceeds 1048576 tiles or blocks per kernel");
+    }
     p.threads = checked_product(p.blocks, p.threads_per_block, "launched threads");
     if (p.tuning.aggregation == Aggregation::partial) {
         p.partial_bytes = checked_product(p.blocks, 256 * 8, "partial histogram bytes");

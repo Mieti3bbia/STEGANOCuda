@@ -9,6 +9,9 @@ The [single-input timing extension](#single-input-speedup-and-work-distribution)
 covers part of FR08. M06 implements FR07 with [host checks](#m06-batch-validation)
 and [one verified GPU](#m06-colab-validation). Multi-GPU validation remains open.
 M07 implements [the FR08 benchmark workflow](#m07-benchmark-validation).
+M07B [compares four backends on the same inputs](#m07b-colab-validation).
+M08B [distributes tiles across CUDA blocks](#m08b-validation) and
+[compares assignment policies on one T4](#m08b-colab-validation).
 The CPU and CUDA smoke tests cover toolchain
 and device discovery separately. Use the [source inventory](source_inventory.md)
 to identify the reviewed versions of P01–P20 and T01–T07.
@@ -34,6 +37,7 @@ identify the checks required before claiming backend equivalence.
 | UC-01–03, FR06 (M05) | [Optimized CUDA](#m05-optimized-cuda). Specification §5, P11, P13–P14, T01–T04 | `src/compute/cuda/kernels/optimized.cuh`, `src/compute/cuda/optimized_pipeline.cuh`, `src/execution/optimization.cpp` | `execution.optimization`, `cli.execution`, `cuda.optimized` |
 | UC-04, FR07 | Bounded independent jobs, stable per-image results. Specification §6.1, P15–P16 and T06 | `src/application/batch_executor.cpp`, `src/execution/batch.cpp`, `src/compute/cuda/optimized_pipeline.cuh`, `src/io/batch_report.cpp` | `execution.batch`, `cli.batch`, `cuda.batch` and `cuda.multi_gpu` |
 | UC-05, FR08 | [Single-input timing and validation](#single-input-speedup-and-work-distribution). Specification §8, P07, P13–P14, T02, T07 | `src/application/benchmark_runner.hpp`, `src/execution/performance.cpp`, `src/statistics/result_comparator.cpp`, `src/io/execution_report.cpp` | `execution.performance`, `execution.optimization`, `cli.execution`, `cli.fixture`, `cuda.optimized`. The [sweep driver](../benchmarks/run.py) and [batch runner](../src/application/batch_benchmark.cpp) are covered by `cli.benchmark` and notebook section 12. |
+| UC-03 and UC-05, M08B | [Tile assignment on one GPU](#m08b-validation) | `src/compute/cuda/kernels/scheduled.cuh`, `src/execution/tile_schedule.cpp`, `benchmarks/scheduling.py` | `execution.tile_schedule`, `cli.scheduling`, `cuda.tile_schedule` and notebook section 12c. |
 
 ## M01 validation
 
@@ -611,6 +615,101 @@ Compute Sanitizer and Nsight Compute were disabled. Achieved occupancy was
 unmeasured. The single GPU leaves `parallel_efficiency` null with status
 `single_gpu`. See the subsequent [M07 benchmarks](#m07-benchmark-validation) for sweeps.
 
+## M07B validation
+
+The [comparison configuration](../benchmarks/configs/comparison.json)
+uses the native M07 analysis timer. [sweep.py](../benchmarks/sweep.py)
+rotates four fixed implementations over the same square inputs.
+[comparison.py](../benchmarks/comparison.py) checks raster identity,
+analysis output and physical GPU identity before computing ratios.
+[curves.py](../benchmarks/curves.py) keeps gaps in the observed series.
+The [integration test](../tests/integration/benchmark_comparison.py)
+covers invalid input grids, device and raster changes, ties, multiple
+crossings, a time below timer resolution and truncated exports.
+
+On 20 December 2026 both Windows Release and Debug builds passed all
+23 CPU tests. Debug used AddressSanitizer and UndefinedBehaviorSanitizer.
+For the [notebook](colab_workflow.md#validate-m07b-on-colab) check, local
+Windows CMake and CTest commands replaced the Linux wrappers and local
+files replaced the upload and download dialogs. The source archive built
+from scratch with Clang 23.1.7 in Release mode. The CPU export for run
+`b2c1000b4e2a4fa891c42a8f5767ce19` contained 36 passed CPU cases,
+36 unavailable CUDA cases, 1080 measured CPU samples and four SVGs.
+Recomputing the medians, quartiles, IQRs and threaded-to-serial comparisons
+from the CSV samples confirmed both CPU curves.
+
+| Archive | SHA-256 |
+| --- | --- |
+| M07B source | `efaa0e075036af64037a0da240a6da8c0bb62c6c2ac51e83dd458dd9ca794ad8` |
+| Local CPU comparison files | `11b72bdb3d2c36986eb384bc39c1e4589e1654b16425d57f7e7db4ba346bbea9` |
+
+| Distribution | Paired serial / two workers at 512² | At 1024² | Observed gain interval |
+| --- | ---: | ---: | --- |
+| Uniform | 0.837× | 1.215× | 512² to 1024² |
+| Skewed | 0.930× | 1.547× | 512² to 1024² |
+
+For example, the uniform 512² case measured 1.438 ms for its paired serial
+reference and 1.717 ms for the two-worker target. The separate serial case
+measured 2.027 ms. This variation explains why the standalone timing curves
+can intersect at different sizes from the paired speedup curves. Check the
+paired ratios for crossover claims. This run covers one CPU environment.
+
+### M07B Colab validation
+
+On 20 December 2026, Colab run `20261220T162903Z_efaa0e075036_jvy1k9gt`
+used the M07B source snapshot above. The VM reported one Xeon core with two
+logical CPUs and one Tesla T4 with 40 SMs. Both Release builds used GCC 13.3.0
+on Ubuntu 24.04.5. The CUDA build used NVCC 13.0.88 and driver 580.82.07.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Colab diagnostics | `d4c8e326033770f857c2432d6e92fd24ac78b4928f00a60dbf35481ad8272a43` |
+| [Comparison configuration](../benchmarks/configs/comparison.json) in the source archive | `4322b89d303fb5c9eccacb2d10adbfccc19ad9d3b9c96e671ab06ca5c99bd00d` |
+| CUDA executable recorded by the benchmark | `264a599a9f6f6c2b685f338a842d6fdb503cacdfc352d8d485ad15406bea7f3f` |
+
+All 23 CPU tests and four single-GPU tests passed. Only `cuda.multi_gpu`
+was skipped. The [section 12b](colab_workflow.md#validate-m07b-on-colab)
+export in `m07b-comparison-bb99f4a3` identifies benchmark run
+`49bb3d8f3d41450782498007de91b9e2`. All 72 cases passed with no omissions.
+For each of 18 inputs, all four backends reported the same raster ID and
+identical analysis results after excluding the backend name. The local CPU
+archive reproduced the raster IDs and both CPU results within 1e-12.
+
+Each case used three warm-ups and 30 measured repetitions. Recomputing the
+quartiles, medians, IQRs and ratios from 2,160 samples reproduced all 18
+comparison rows and 12 crossover summaries. All 12 SVGs matched regeneration.
+The [study protocol](experiments.md#m07b-crossover-study) compares medians
+for in-memory analysis including CUDA allocation and transfers. Each CUDA
+speedup uses its own paired serial reference. The CPU column below belongs
+to the optimized case. The last column divides the two CUDA wall medians.
+
+| Input | Side (px) | Paired CPU (ms) | Naive (ms) | Optimized (ms) | CPU / optimized | Naive / optimized |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Uniform | 128 | 0.1136 | 0.2271 | 0.2160 | 0.526× | 1.051× |
+| Uniform | 256 | 0.5959 | 0.4573 | 0.3062 | 1.946× | 1.494× |
+| Uniform | 8192 | 419.0560 | 70.5678 | 34.6729 | 12.086× | 2.035× |
+| Skewed | 128 | 0.1603 | 0.2952 | 0.2713 | 0.591× | 1.088× |
+| Skewed | 256 | 0.4268 | 0.3466 | 0.2667 | 1.600× | 1.299× |
+| Skewed | 8192 | 454.1699 | 105.4714 | 51.8976 | 8.751× | 2.032× |
+
+Both CUDA variants first beat their paired serial CPU at 256² and retained
+the lead through 8192² on both distributions. Against two static CPU workers,
+both first led at 128² on uniform inputs and 256² on skewed inputs.
+These are sampled brackets for one VM and seed. The optimized wall median
+beat naive in 17 of 18 cases. At 64² skewed the ratio was 0.983× and the
+interquartile ranges overlapped.
+
+At 8192², optimized kernels took 18.24 ms on uniform and 36.00 ms on
+skewed inputs. Host-to-device transfers took 15.99 and 14.89 ms respectively.
+The kernel-only gains of 3.00× and 2.50× fell to about 2.03× for the full
+analysis. Phase medians need not sum to the wall median.
+
+The 16.48× peak at 2048² uniform is sensitive to the CPU reference.
+The paired serial median was 37.98 ms while the separate serial case took
+25.85 ms. Using the latter gives 11.21× for the same 2.305 ms GPU time.
+Both references give the same GPU crossover brackets. Repeat the study at
+intermediate sides and across sessions before generalizing the threshold.
+
 ## M08A CPU validation
 
 The [scheduler](../src/execution/cpu_schedule.cpp) uses contiguous static
@@ -672,6 +771,165 @@ median was 3.694 ms. Only the latter enters S(2) and E(2) in the
 [CPU study](experiments.md#m08a-cpu-study). Serial batch medians ranged
 from 3.417 to 5.449 ms across cases on the same input. Use the paired
 baseline in each row and repeat the study before ranking schedules.
+
+## M08B validation
+
+The [tile planner](../include/stegano/execution/traversal.hpp) defines
+row-major IDs for two domains, pixels and complete horizontal groups of
+four. A [block](../src/compute/cuda/kernels/scheduled.cuh) can take its
+range from a fixed partition or from a device queue. Both paths reuse
+the [M05 histogram and RS operations](../src/compute/cuda/kernels/optimized.cuh).
+The CPU performs the same statistical interpretation for all four policies.
+
+```mermaid
+sequenceDiagram
+    participant A as AnalysisService
+    participant G as CUDA backend
+    participant B as Thread block
+    participant Q as Device queue
+    loop Warm-ups and paired samples
+        A->>G: Analyze the same raster
+        G->>G: Clear both counters
+        loop Histogram and nonempty RS
+            G->>B: Launch with separate work domain
+            alt Dynamic
+                loop Until the claim is empty
+                    B->>Q: Thread 0 requests a ticket
+                    Q-->>B: Consecutive tile IDs
+                    B->>B: Share ticket and process clipped tiles
+                end
+            else Fixed assignment
+                B->>B: Derive tile IDs from block ID
+            end
+            B-->>G: Accumulate integer counts
+        end
+        G-->>A: Return counts
+        A->>A: Stop clock and compare with serial CPU
+    end
+    A->>G: Compare with naive CUDA on the same device
+    opt Assignment tracing enabled
+        G->>B: Separate instrumented launches
+        B-->>G: Owners, claim attempts and counts
+        G->>G: Check coverage and numerical agreement
+        G->>B: Time separate scheduling controls
+    end
+```
+
+The [pipeline](../src/compute/cuda/tile_pipeline.cuh) resets each queue
+on every call. An atomic owner check detects duplicate visits. The
+[host verifier](../src/execution/tile_schedule.cpp) checks coverage,
+chunk boundaries, ownership and the termination count.
+[scheduling.py](../benchmarks/scheduling.py) independently reconstructs
+clipped loads, matches rasters, results and GPU UUID, and pairs medians
+within a fixed workload. See [RQ6](experiments.md#m08b-scheduling-study).
+
+On 20 December 2026 Windows Release and Debug each passed 25 CPU tests.
+Debug enabled AddressSanitizer and UndefinedBehaviorSanitizer.
+[`execution.tile_schedule`](../tests/unit/tile_schedule.cpp) covers
+clipped tiles, empty RS, oversized chunks and idle workers.
+[`cli.scheduling`](../tests/integration/benchmark_scheduling.py) covers
+incorrect owners, invalid records, missing baselines and exports.
+The CPU-only CLI classified all 36 GPU cases as unavailable.
+Clang compiled and linked the Linux CLI and
+[`cuda.tile_schedule`](../tests/integration/tile_cuda.cpp) for sm_75.
+
+The prepared [notebook](colab_workflow.md#validate-m08b-on-colab) and
+source ZIP were exercised locally in CPU mode with Windows CMake/CTest
+substituted for the Linux scripts. Section 13 produced a complete CPU
+archive, reported scheduling as unavailable and rejected stale results
+after a configuration reset. A separate export test with artificial
+records checked the 36-case layout, all 18 SVGs and rejection of an
+altered CSV. The following hardware run provides the measured results.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| M08B source | `fa69c9483c0802c2c95e2175f381e4b80a12b4d49697a3ac34d2227489b9d02f` |
+| M08B validation notebook | `4be612d9901ba7330e0749ee5df63db3f6ebbc9a22658136e90927a26298d659` |
+
+### M08B Colab validation
+
+On 20 December 2026, run `20261220T205244Z_fa69c9483c08_bsup2vk6`
+used the source snapshot above. Colab reported one Xeon core with two
+logical CPUs and one Tesla T4 with 40 SMs. The Release builds used GCC
+13.3.0 on Ubuntu 24.04.5, NVCC 13.0.88 and driver 580.82.07.
+All 25 CPU and five single-GPU tests passed, including `cuda.tile_schedule`.
+Only `cuda.multi_gpu` was skipped. The optional M07B sweep and Compute
+Sanitizer were off. The Nsight trace covers the 37 × 11 regression input
+in section 11c. It gives no occupancy measurement for the study below.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Colab diagnostics | `4b00183acc2dafbf25ba44f8e9dfc0dee644463068815a3a63622a747d5a7a28` |
+| [Scheduling configuration](../benchmarks/configs/scheduling.json) in the source ZIP | `0442c1e9598782329474237df507da985bc27bc45ac5c027f854f58c65f1bb15` |
+| CUDA executable as recorded by the benchmark | `fa459669b7d06568e6812a7331f93d152fda0a01504bd4adae564415cb97cff1` |
+
+[Section 12c](colab_workflow.md#validate-m08b-on-colab) produced
+`m08b-scheduling-3228c0f9`, benchmark ID `cc3262b7a1d446f294b9aaa7dbf57e49`.
+All 36 plans passed the serial CPU and naive CUDA comparisons with no
+omissions. Local CPU replay reproduced all three raster IDs and all 36
+results, with exact integer counts and a tolerance of 1e-12 for floating
+point values. Each raster has 2,104,323 pixels, 525,824 complete horizontal
+RS groups and 1,027 trailing pixels outside the RS domain.
+
+Recomputing the statistics from 1,080 paired samples reproduced the
+quartiles, medians, IQRs, throughput and ratios. Reconstructing the 72
+kernel assignments from tile owners verified coverage, clipped loads,
+queue counts and balance for all 14,874 block records. There were 2,160
+separate control samples. Regeneration matched all six CSVs and 18 SVGs
+byte for byte.
+
+#### Scheduling results
+
+The [RQ6 protocol](experiments.md#m08b-scheduling-study) used three warm-ups
+and 30 repetitions per case, 32 × 8 threads per block, one stream and reused
+buffers. Each entry below is a median in-memory analysis time in ms,
+including transfers and host interpretation. K counts tiles per dynamic
+claim. The last column divides the faster of the two fixed 80-block medians
+by the fastest dynamic median in the row, before rounding. This describes
+the best observed tuning. The per-tile grid varies with the task count
+and is excluded from that ratio.
+
+| Layout | Tile | Per-tile | Contiguous | Cyclic | K = 1 | K = 4 | K = 16 | Best fixed / best dynamic |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Constant | 64 × 16 | 2.4290 | 2.2347 | 2.5158 | 2.3431 | 2.0258 | 2.1516 | 1.103× |
+| Constant | 128 × 32 | 1.8685 | 2.0887 | 1.9188 | 1.9169 | 2.0890 | 3.4901 | 1.001× |
+| Uniform | 64 × 16 | 0.7805 | 0.7371 | 0.7800 | 0.8224 | 0.8239 | 0.8434 | 0.896× |
+| Uniform | 128 × 32 | 0.7434 | 0.7432 | 0.7990 | 0.7285 | 0.7798 | 0.9618 | 1.020× |
+| Mixed | 64 × 16 | 0.9685 | 1.0540 | 0.9102 | 0.9778 | 1.4009 | 1.1076 | 0.931× |
+| Mixed | 128 × 32 | 0.9264 | 1.1315 | 0.9781 | 0.9695 | 0.9971 | 1.7668 | 1.009× |
+
+Across all 18 dynamic settings, five beat both fixed 80-block medians,
+four beat one and nine beat neither. At 128 × 32 the best dynamic and
+best fixed interquartile ranges overlapped on every layout. These are
+descriptive results from one session, one size and seed 42 for both
+random layouts. Repeat the sweep before treating small gaps as stable.
+
+- **Coordination and granularity.** On the constant raster at 64 × 16,
+  K = 4 took 2.0258 ms (Q1–Q3 1.9929–2.0473) against contiguous at
+  2.2347 ms (2.1964–2.2673), a 9.35% time saving. The histogram median
+  fell from 1.5685 to 1.3716 ms while RS rose from 0.0382 to 0.0415 ms.
+  Increasing K from 1 to 4 to 16 reduced histogram queue attempts from
+  2,225 to 617 to 215 and separate control medians from 27.66 to 11.14
+  to 8.21 µs. K = 16 still took longer overall than K = 4. Controls
+  estimate coordination cost and cannot be subtracted from wall time.
+- **Idle blocks.** With 128 × 32 tiles and K = 16, 132 RS tiles produced
+  nine useful claims and 80 final empty attempts. In all three traces
+  71 of 80 RS blocks and 44 of 80 histogram blocks received no work.
+  This setting took 29–82% longer than the fastest matched fixed policy.
+  No dynamic RS kernel median beat both fixed RS medians. Each assignment
+  trace describes one diagnostic launch outside the 30 timed launches.
+- **Spatial distribution.** Uniform and mixed rasters have identical
+  histograms. At 64 × 16 with cyclic assignment, both traces had 95.1%
+  histogram load balance by pixel count. The mixed histogram kernel took
+  0.2616 ms versus 0.0817 ms on uniform (a ratio of 3.20×). Equal pixel counts
+  can mask different local update costs. Contention is a plausible
+  explanation, but these counts alone cannot isolate it.
+
+The paired CPU medians varied even for the same raster (12.69–20.70 ms
+for uniform at 64 × 16). Rank GPU policies by matched wall times.
+The speedup in `cases.csv` uses each case's serial CPU reference.
+The ratios in `scheduling.csv` compare GPU policies at fixed resources.
+Classical strong-scaling efficiency remains undefined in this experiment.
 
 ## M07 benchmark validation
 
@@ -824,9 +1082,8 @@ remains unmeasured. Compute Sanitizer was not requested.
 
 Track source review, implementation and validation independently.
 M08A covers CPU threading and dynamic scheduling under FR09 and FR11.
-[M08B](milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling)
-will compare the current [tile mapping](../include/stegano/execution/traversal.hpp)
-with alternative assignments for [histogram and RS](../src/compute/cuda/kernels/optimized.cuh).
+[M08B](#m08b-validation) compares static and dynamic assignments
+for histogram and RS on one GPU.
 Keep the statistical definitions and serial reference fixed across policies.
 Additional formats, local maps, DCT and intra-image multi-GPU decomposition
 remain separate extensions under FR10 and FR12.

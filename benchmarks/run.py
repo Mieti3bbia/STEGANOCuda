@@ -18,6 +18,8 @@ from uuid import uuid4
 
 from sweep import parse_config
 from report import Archive, INTERVALS
+from comparison import Comparison
+from scheduling import Scheduling, check_schedule
 
 ROOT = Path(__file__).resolve().parents[1]
 METHODS = {"analyze": "steganocuda.analysis.v1", "batch": "steganocuda.batch.v1",
@@ -58,7 +60,8 @@ def provenance(binary, digest, dirty):
     source["build"] = (dict(line.split("=", 1) for line in build.read_text(encoding="utf-8").splitlines()
                             if "=" in line) if build.exists() else None)
     source["driver_sha256"] = sha(b"".join((ROOT / "benchmarks" / f).read_bytes()
-                                           for f in ("run.py", "report.py", "sweep.py")))
+                                           for f in ("run.py", "report.py", "sweep.py",
+                                                     "comparison.py", "curves.py", "scheduling.py")))
     model = platform.processor()
     if Path("/proc/cpuinfo").exists():
         model = next((s.split(":", 1)[1].strip() for s in Path("/proc/cpuinfo").read_text().splitlines()
@@ -229,6 +232,8 @@ def validate_result(req, plan, payload):
         if gpu:
             require(effective["device"]["uuid"] == plan["uuid"], "device identity changed")
             check_kernels(plan["shapes"][0]["effective"]["kernels"], effective["kernels"])
+            if "tile-schedule" in req:
+                check_schedule(req, effective, source["width"], source["height"])
         return int(gpu)
 
     workers = result["workers"]
@@ -290,7 +295,7 @@ def series(samples, key):
     return {"median": statistics.median(times), "q1": q1, "q3": q3, "iqr": q3 - q1}
 
 
-def summarize(row, payload):
+def summarize(row, payload, study=None):
     req, plan = row["requested"], row["plan"]
     require(fingerprint(row, payload["plan"]) == row["plan_id"], "plan or input changed after preflight")
     n = validate_result(req, plan, payload)
@@ -314,6 +319,12 @@ def summarize(row, payload):
         metrics["dispatch_ms"] = series(samples, "dispatch_ms")
     if n:
         metrics.update({k: series(samples, k) for k in INTERVALS})
+    if "tile-schedule" in req:
+        metrics["histogram_ms"] = series(samples, "histogram_ms")
+        if plan["inputs"][0]["width"] >= 4:
+            metrics["rs_ms"] = series(samples, "rs_ms")
+        else:
+            require(all(s["rs_ms"] is None for s in samples), "unexpected timing for empty RS")
     wall, cpu = metrics["wall_ms"]["median"], metrics["cpu_ms"]["median"]
     images = len(plan["inputs"])
     pixels = sum(x["width"] * x["height"] for x in plan["inputs"])
@@ -345,6 +356,8 @@ def summarize(row, payload):
         if wall and one["median"]:
             speed = one["median"] / wall
             metrics.update(strong_scaling_speedup=speed, parallel_efficiency=speed / n, scaling_status="ok")
+    if study is not None:
+        require(study.matches(req, payload), "comparison input, result or GPU identity changed")
     # Keep raw numerical outputs and effective records only after all checks.
     row.update(status="passed", comparison="passed" if n or threaded else "reference", summary=metrics,
                setup_ms=payload["setup_ms"], preparation_ms=payload["preparation_ms"],
@@ -353,6 +366,9 @@ def summarize(row, payload):
 
 
 def execute(config, binary, archive):
+    study = Comparison(config.raw["comparison"], INTERVALS) if "comparison" in config.raw else None
+    if "scheduling" in config.raw:
+        study = Scheduling(config)
     started = time.monotonic()
     deadline = started + config.limits["max-seconds"]
     resolved = {}
@@ -367,27 +383,26 @@ def execute(config, binary, archive):
         row.update(started_utc=now(), comparison="unverified", summary=None,
                    method=METHODS.get(req["algorithm"]), reason=None)
         try:
-            future = set(req) & {"tile-schedule", "tiles-per-claim", "trace-assignments"}
-            if future:
-                raise CaseError("unsupported", f"{sorted(future)[0]} requires M08B scheduling support")
             row["plan"] = invoke(binary, req, "plan", config.limits["max-bytes"], deadline)
             key = row["plan_id"] = fingerprint(row, row["plan"])
             if key in resolved:
                 row.update(status="duplicate", duplicate_of=resolved[key], reason="same effective plan")
             else:
                 resolved[key] = row["id"]
-                summarize(row, invoke(binary, req, "measure", config.limits["max-bytes"], deadline))
+                summarize(row, invoke(binary, req, "measure", config.limits["max-bytes"], deadline), study)
         except CaseError as error:
             row.update(status=error.status, reason=str(error))
         except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError) as error:
             row.update(status="failed", reason=f"invalid execution record or process failure ({error})")
         row["finished_utc"] = now()
+        if study is not None:
+            study.record(row)
         archive.record(row)
         print(row["id"], row["status"], row["reason"] or "", flush=True)
 
     omitted = config.count - count
     archive.finish({"omitted": {"count": omitted, "reason": reason if omitted else None},
-                    "finished_utc": now(), "elapsed_seconds": time.monotonic() - started})
+                    "finished_utc": now(), "elapsed_seconds": time.monotonic() - started}, study)
     return 0 if archive.totals["passed"] and not (archive.totals["failed"] or archive.totals["mismatch"]) else 3
 
 

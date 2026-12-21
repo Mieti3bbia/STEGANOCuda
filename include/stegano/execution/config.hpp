@@ -55,6 +55,9 @@ struct KernelConfig {
 };
 
 struct Optimization {
+    TileSchedule schedule{TileSchedule::legacy};
+    unsigned tiles_per_claim{1};
+    bool trace_assignments{};
     Aggregation aggregation{};
     Reduction reduction{};
     unsigned elements{1}, tile_width{}, tile_height{};
@@ -151,7 +154,22 @@ Bands partition(std::uint64_t height, const MemoryConfig& memory, unsigned copy_
 
 struct Timings {
     double allocation_ms{}, upload_ms{}, kernels_ms{}, download_ms{}, compute_path_ms{};
+    std::optional<double> histogram_ms, rs_ms; // M08B has a single ordered kernel pair.
 };
+
+// Only the extra diagnostic pass populates this record. owners[tile] is
+// a zero-based flattened block ID. Idle blocks remain in both arrays.
+struct TileTrace {
+    std::vector<unsigned> owners;
+    std::vector<std::uint64_t> tiles, items, attempts;
+    std::uint64_t idle{}, successful{}, exhausted{};
+    std::optional<double> balance, imbalance, cv;
+    std::vector<double> control_ms;
+};
+
+const char* name(TileSchedule policy);
+TileTrace verify_tiles(const Launch& plan, std::vector<unsigned> owners,
+                       std::vector<std::uint64_t> attempts, std::uint64_t tickets);
 
 struct DeviceRun {
     int ordinal{}, visible_devices{}, major{}, minor{}, sm_count{}, driver{}, runtime{}, toolkit{};
@@ -159,6 +177,8 @@ struct DeviceRun {
     DeviceLimits limits;
     std::uint64_t total_memory{}, free_memory{}, allocation_bytes{};
     std::vector<Launch> launches;
+    std::vector<TileTrace> tile_traces;
+    bool tile_reference_checked{};
     MemoryConfig memory;
     std::uint64_t chunks{}, reused_slots{}, staging_bytes{}, reserved_bytes{};
     Timings timings;

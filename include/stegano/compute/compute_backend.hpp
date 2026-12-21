@@ -20,6 +20,8 @@ public:
     virtual void preview(execution::Operation, std::size_t, std::size_t) {}
     // Synchronous boundary. Counts are complete and available on the host.
     virtual domain::RawAnalysis analyze_raw(const domain::Image& image) = 0;
+    // Called after the last sample, never inside the analysis timer.
+    virtual void check_tiles(const domain::Image&, const domain::RawAnalysis&, unsigned, unsigned) {}
     // Explicit capability of cuda-optimized. A requested packed transfer
     // must never silently become a sequence of ordinary uploads.
     virtual std::vector<domain::RawAnalysis> analyze_packed(const std::vector<domain::Image>&) {

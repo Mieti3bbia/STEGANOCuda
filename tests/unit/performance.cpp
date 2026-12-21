@@ -116,6 +116,25 @@ void statistics_and_reports() {
     check(io::ReportWriter::performance_text(p, &device).find("0.5x") != std::string::npos,
           "readable speedup");
 
+    execution::Launch launch;
+    launch.mapping = {3, 1, 2, 1};
+    launch.tuning.schedule = execution::TileSchedule::dynamic;
+    launch.tuning.tiles_per_claim = 2;
+    launch.blocks = 2;
+    launch.work_items = 3;
+    launch.threads = 64;
+    launch.kernel = execution::Kernel::histogram;
+    device.launches.push_back(launch);
+    check(io::ReportWriter::performance_text(p, &device).find("schedule=dynamic") != std::string::npos,
+          "scheduled launches have no analytic thread efficiency");
+    device.tile_traces.push_back(execution::verify_tiles(launch, {0, 0}, {2, 1}, 3));
+    const auto text = io::ReportWriter::performance_text(p, &device);
+    check(text.find("idle blocks=1") != std::string::npos && text.find("block load balance=50%") != std::string::npos,
+          "text reports the measured block distribution");
+    const auto traced = io::ReportWriter::render(report);
+    check(traced.find(R"("owners":[0,0])") != std::string::npos &&
+          traced.find(R"("queue_atomics":3)") != std::string::npos, "completed assignment trace");
+
     p.cuda.samples.assign(10, 0);
     p.summarize();
     check(!p.speedup && io::ReportWriter::render(report).find("timer_resolution") != std::string::npos,

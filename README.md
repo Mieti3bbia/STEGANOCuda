@@ -11,7 +11,7 @@ Università di Camerino · Track 3, Image Processing and Manipulation.
 [Prima prova](#1-prima-prova) · [Architettura UML](#2-architettura-uml) ·
 [CPU multithread](#cpu-multithread-m08a) · [Blocchi e thread](#3-dove-si-divide-il-lavoro) · [CUDA](#4-configurare-cuda) ·
 [Batch e multi-GPU](#elaborare-una-raccolta-con-batch) · [Altri comandi](#5-altri-comandi) · [Prestazioni](#6-speedup-ed-efficienza) ·
-[Benchmark M07](#7-benchmark-m07) · [Roadmap](#roadmap-e-riferimenti)
+[Confronto CPU e GPU](#confronto-cpu-e-gpu-m07b) · [Scheduling GPU](#scheduling-gpu-m08b) · [Roadmap](#roadmap-e-riferimenti)
 
 ## 1. Prima prova
 
@@ -26,6 +26,8 @@ al notebook. Esegui le celle in ordine.
 - **11a** permette di cambiare matrice, backend, blocchi e ripetizioni senza ricompilare.
 - **11d** verifica una raccolta su CPU e sulle GPU effettivamente disponibili.
 - **12** misura anche 16 configurazioni CPU e genera grafici, JSON e CSV. `RUN_SCALING` attiva solo la campagna CUDA aggiuntiva.
+- **12b** confronta i quattro backend da 32² a 8192² pixel. Per il confronto completo scegli una GPU e `MODE = "cuda"` nella sezione 01.
+- **12c** misura lo [scheduling delle tile](#scheduling-gpu-m08b) su una GPU. Per concentrarti su M08B puoi lasciare `RUN_COMPARISON = False` in 12b.
 - **13** esporta i risultati. Imposta `DOWNLOAD = True` per scaricare lo ZIP.
 
 La [guida Colab](docs/colab_workflow.md) spiega come selezionare i sorgenti,
@@ -46,7 +48,7 @@ ctest --test-dir build/cpu -C Release --output-on-failure --no-tests=error
 In PowerShell usa `.\build\cpu\steganocuda.exe` con Ninja oppure
 `.\build\cpu\Release\steganocuda.exe` con Visual Studio. Per il comando
 `benchmark` serve Python 3.9 o successivo, rilevato da CMake. Con Python
-la suite CPU comprende 22 test. Senza Python restano disponibili 20 test.
+la suite CPU comprende 25 test. Senza Python restano disponibili 21 test.
 
 ### Come leggere il primo risultato
 
@@ -211,6 +213,11 @@ classDiagram
         +tile_width
         +tile_height
         +visit()
+        +visit_tile()
+    }
+    class TileRange {
+        +fixed()
+        +claim()
     }
     class WorkCursor {
         +valid()
@@ -219,13 +226,15 @@ classDiagram
     }
     ExecutionConfig ..> Launch : resolve
     Launch *-- Mapping : mapping
+    TileRange ..> Mapping : selezione tile in M08B
     Mapping ..> WorkCursor : visita tile ed elementi
 ```
 
 1. **Fascia.** [`partition()`](src/execution/optimization.cpp) divide l'immagine in gruppi di righe intere. Con uno stream e senza `--chunk-rows` si elabora una sola fascia.
 2. **Blocco.** `resolve_block()` sceglie i thread per blocco, tenendo conto dei limiti del dispositivo e del kernel.
 3. **Griglia.** `make_mapping()` calcola la regione coperta in una visita, detta *tile*. `resolve_grid()` stabilisce quanti blocchi visitano le tile.
-4. **Thread.** In `Mapping::visit()` il ciclo `tile` assegna le regioni al blocco. Il ciclo `item` assegna gli elementi ai thread del blocco. Nel backend di base [`cursor()`](src/compute/cuda/kernels/naive.cuh) percorre direttamente gli elementi.
+4. **Tile.** Nella versione ottimizzata standard `Mapping::visit()` segue la griglia. In [M08B](#scheduling-gpu-m08b), [`tasks()`](src/compute/cuda/kernels/scheduled.cuh) assegna gli ID con `TileRange::fixed()` o `TileRange::claim()`.
+5. **Thread.** Il ciclo `item` di `Mapping::visit_tile()` assegna gli elementi ai thread del blocco. Nel backend di base [`cursor()`](src/compute/cuda/kernels/naive.cuh) percorre direttamente gli elementi.
 
 ### Segui un pixel di un'immagine 570 × 428
 
@@ -263,8 +272,8 @@ cmake --build build/cuda --config Release --parallel
 ctest --test-dir build/cuda -C Release --verbose --no-tests=error
 ```
 
-La build CUDA aggiunge cinque test. Su una sola GPU devono passare
-`build.cuda`, `cuda.agreement`, `cuda.optimized` e `cuda.batch`.
+La build CUDA aggiunge sei test. Su una sola GPU devono passare
+`build.cuda`, `cuda.agreement`, `cuda.optimized`, `cuda.tile_schedule` e `cuda.batch`.
 In questo caso è previsto che `cuda.multi_gpu` risulti `Skipped`.
 
 ### Prova la griglia dell'esempio
@@ -422,7 +431,9 @@ Per un tuo file sostituisci il percorso dopo `--input`. La CLI mantiene
 le dimensioni originali. Se converti da JPEG o da un'immagine a colori,
 la conversione può cambiare i bit che stai analizzando.
 
-Le matrici `uniform`, `binary` e `skewed` richiedono `--seed`.
+Le matrici `uniform`, `mixed`, `binary` e `skewed` richiedono `--seed`.
+A parità di seme e dimensioni, `mixed` riordina i pixel di `uniform`
+e ne conserva l'istogramma globale.
 `constant` accetta `--intensity 0..255`. `gradient` e `checkerboard`
 dipendono solo dalle dimensioni.
 
@@ -516,6 +527,68 @@ controllo CPU, separato dalle misure sul singolo input.
 
 ## 7. Benchmark M07
 
+### Confronto CPU e GPU (M07B)
+
+Per capire quando conviene la GPU, esegui la sezione **12b** di
+[Colab](docs/colab_workflow.md#validate-m07b-on-colab) con `RUN_COMPARISON = True`.
+Lascia `RUN_SCALING = False`. In locale, con la build CUDA, usa
+
+```sh
+./build/cuda/steganocuda benchmark --config benchmarks/configs/comparison.json --output build/prova-m07b
+```
+
+Il [confronto](benchmarks/README.md#confronto-m07b) analizza gli stessi pixel
+con CPU seriale, CPU a due worker, CUDA naive e CUDA ottimizzata.
+Apri `comparison.csv` per confrontare i tempi. In `break-even.csv` cerca
+`optimized_vs_serial` e `optimized_vs_threaded`. Nella [prova su Tesla T4](docs/algorithm_traceability.md#m07b-colab-validation),
+entrambe le varianti CUDA hanno superato la CPU seriale **tra 128×128 e
+256×256 pixel** per entrambe le distribuzioni. A 256×256 lo speedup di CUDA
+ottimizzata è stato 1,95× su dati uniformi e 1,60× su dati sbilanciati.
+Il confronto include i trasferimenti. Per individuare meglio il punto di
+pareggio servono altre misure tra le due dimensioni.
+
+### Scheduling GPU (M08B)
+
+**Quando un blocco termina il lavoro, conviene fargli chiedere altre tile?**
+Una *tile* è un rettangolo dell'immagine. I thread di un blocco CUDA
+collaborano per elaborarlo. Se l'immagine ha 7 tile e si usano 3 blocchi,
+le quattro strategie si distinguono così.
+
+| Strategia | Assegnazione delle tile |
+| --- | --- |
+| `per-tile` | Lancia 7 blocchi, ciascuno con una tile. |
+| `contiguous` | Il blocco 0 riceve 0, 1, 2. Il blocco 1 riceve 3, 4. Il blocco 2 riceve 5, 6. |
+| `cyclic` | I tre blocchi ricevono rispettivamente 0, 3, 6 · 1, 4 · 2, 5. |
+| `dynamic` | Con K = 2, ogni blocco libero prenota la prossima coppia. L'ultima richiesta utile ottiene solo la tile 6. |
+
+Il [diagramma di sequenza](docs/algorithm_traceability.md#m08b-validation)
+mostra quando un blocco chiede altre tile e quando si misurano i tempi.
+Per l'istogramma ogni elemento è un pixel, per RS è un gruppo di quattro
+pixel della stessa riga.
+
+Su [Colab](docs/colab_workflow.md#validate-m08b-on-colab) esegui **12c**
+con `RUN_SCHEDULING = True`. In locale, con la build CUDA, usa
+
+```sh
+./build/cuda/steganocuda benchmark --config benchmarks/configs/scheduling.json --output build/prova-m08b
+```
+
+In [`scheduling.csv`](benchmarks/README.md#scheduling-gpu-m08b), leggi
+`speedup_vs_contiguous` e `speedup_vs_cyclic`. Sopra **1×** la coda dinamica
+è più veloce della strategia indicata. Apri `blocks.csv` per vedere chi ha
+lavorato e `controls.csv` per stimare il costo delle richieste. Questi due
+file provengono da lanci separati dalle misure di velocità.
+
+Nella [prova su Tesla T4](docs/algorithm_traceability.md#m08b-colab-validation),
+a parità di 80 blocchi, la coda dinamica ha battuto entrambe le strategie
+statiche in **5 configurazioni su 18**. Il vantaggio maggiore si vede
+sull'immagine costante con tile 64 × 16. Prenotando 4 tile alla volta,
+il tempo mediano è sceso da 2,235 a 2,026 ms rispetto alla contigua.
+Con tile 128 × 32 e K = 16, invece, i 132 task di RS formano solo 9 lotti.
+Nella traccia, 71 blocchi su 80 sono rimasti senza lavoro.
+
+### Scalabilità CPU e prove rapide
+
 Per misurare la scalabilità CPU di M08A, dalla radice esegui
 
 ```sh
@@ -561,14 +634,15 @@ notebook esclude i test CUDA anche quando Colab assegna una GPU.
 La [validazione M07 su Colab](docs/algorithm_traceability.md#m07-colab-validation)
 del 18 dicembre 2026 ha superato **20 test CPU e 4 test CUDA** su una Tesla T4.
 La prova breve ha misurato cinque configurazioni e riconosciuto una richiesta
-equivalente. Per provare immagini più grandi nella stessa sessione, imposta
-`RUN_SCALING = True` e [riesegui le sezioni 12 e 13](docs/colab_workflow.md#validate-m08a-on-colab).
+equivalente. Il 20 dicembre la [validazione M07B](docs/algorithm_traceability.md#m07b-colab-validation)
+ha confermato la concordanza dei quattro backend su 18 immagini sintetiche
+con **72 configurazioni e 2.160 misure**.
 La scalabilità su più GPU resta da misurare. Il test `cuda.multi_gpu`
 richiede due GPU fisiche ed è stato saltato.
 
-| Prossima fase | Obiettivo |
+| Fase | Stato |
 | --- | --- |
-| [M08B.1–M08B.7](docs/milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling) | Studiare lo scheduling statico e dinamico delle tile su una GPU, focus del [paper](docs/experiments.md#m08b-scheduling-study). |
+| [M08B.1–M08B.7](docs/milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling) | [Validata su una T4](docs/algorithm_traceability.md#m08b-colab-validation) con 36 configurazioni e 1.080 misure. Consulta il [protocollo per il paper](docs/experiments.md#m08b-scheduling-study). |
 | [M09](docs/milestones.md#m09-final-integration) | Integrare i componenti e verificare la riproducibilità. |
 
 - **Codice** · [Interfacce](include/stegano/) · [Implementazioni](src/) · [Test](tests/) · [Script di build](scripts/)

@@ -20,6 +20,7 @@ that changed is a separate measurement.
 | RQ3 · memory and geometry | Supported launch geometries and aggregation variants | Same algorithm version, group rules and input order |
 | RQ4 · scaling | One GPU versus static image-level distribution over distinct GPUs | Same variant, fixed batch for strong scaling, fixed work per GPU for weak scaling |
 | RQ5 · interpretation | Clean inputs, paired controlled fixtures and benign transformations | Keep provenance and ground truth outside the analyzer. Report false positives and statistical limitations |
+| [RQ6 · GPU scheduling](#m08b-scheduling-study) | One block per tile, contiguous ranges, cyclic ownership and a dynamic queue | Match images, block shapes and persistent grid sizes. Collect diagnostics separately. |
 
 Start with tiny, odd-sized and hand-counted inputs. For performance experiments
 vary resolution from 256² through 8192² and batches of 1, 10, 100 and 1000
@@ -33,7 +34,8 @@ defines legal shapes and workload ownership. M04 compares linear and spatial
 indexing on one GPU. M05 introduces eligible transfer and overlap strategies.
 M06 assigns whole images to distinct GPUs with bounded in-flight data, one
 worker per device and stable output order. M08A adds CPU threading and dynamic
-CPU scheduling. Splitting one image across GPUs, JPEG and DCT remain extensions.
+CPU scheduling. M08B assigns tiles within one GPU. Splitting one image
+across GPUs, JPEG and DCT remain extensions.
 
 ## M06 batch timing
 
@@ -77,10 +79,58 @@ is one observation. For unequal image sizes, use pixels per worker alongside
 image counts. Report the IQR and retain slowdowns. The bounded ownership
 trace, per-worker counters, thread creation and joins are part of the measured cost.
 
+## M07B crossover study
+
+For RQ1 and RQ2 use [comparison.json](../benchmarks/configs/comparison.json)
+in a single Release build. Section [12b on Colab](colab_workflow.md#validate-m07b-on-colab)
+compares the four implementations on one host. The launcher rotates their
+order across inputs. Each series discards three warm-ups and records 30
+repetitions. The full design has 72 cases and 2160 measured target intervals.
+
+The input is one square image already in host memory. Each side doubles
+from 32 through 8192. Both distributions use seed 42. Uniform samples draw
+from all 256 bins. The skewed workload places approximately seven eighths
+of its samples in bin 0 and the remainder in bin 255. This changes histogram
+contention and the input to RS, so whole-analysis timing alone cannot isolate
+the cost of atomics. Use the same distribution and side for each comparison.
+
+Use two static CPU workers and chunks of 4096 items. Both CUDA cases
+request 256 threads per block, a linear traversal and automatic grids
+on the same GPU. The optimized case uses block-local histograms and
+shuffle reduction. The measured difference reflects the combined changes.
+
+The primary metric is the ratio of host medians for the same scope
+(`compute_wall`). For each GPU, divide its interleaved serial CPU median by
+its own wall median. For comparison with the threaded CPU divide that
+backend's wall median by the GPU wall median. The optimization ratio is
+the naive median divided by the optimized median. These last two comparisons
+use different cases within one run. Preserve each paired CPU median to
+check drift between cases. The separate kernel ratio divides CUDA event
+medians and cannot establish the host crossover.
+
+Report neighboring sampled sizes bracketing each transition across 1×.
+The [tables and plots](../benchmarks/README.md#confronto-m07b) keep reversals
+and exact ties. A lead through the last two or more sampled sizes is
+descriptive. It gives no guarantee beyond the tested range. Inspect quartiles
+and repeat the sweep with intermediate sides near a transition. Include
+the hardware, build, seed, order, actual launch plans and scope in the paper.
+
 ## M08B scheduling study
 
 **RQ6. When does dynamic tile assignment repay its coordination cost on one GPU?**
+The [first T4 run](algorithm_traceability.md#m08b-colab-validation) includes
+all six workload and tile combinations, with the three claim sizes shown
+separately. Compare each against both fixed assignments at 80 blocks.
+
 Follow the [seven stages](milestones.md#m08b-gpu-workload-distribution-and-dynamic-scheduling).
+Use [scheduling.json](../benchmarks/configs/scheduling.json) in
+[Colab 12c](colab_workflow.md#validate-m08b-on-colab). A complete run has
+3 layouts × 2 tile shapes × (3 fixed policies + 3 dynamic claim sizes).
+Each case uses 3 warm-ups and 30 paired CPU/GPU samples. The GPU runs
+the whole 2049 × 1027 image in one stream with reusable buffers and
+32 × 8 threads per block. The manual grid has 80 blocks. This is a
+controlled grid size, independent of the number of SMs.
+
 Use M07 to compare static contiguous, static cyclic and dynamic claims with
 the same block count, block shape, tile size, input, aggregation and timing
 scope. Include one block per tile as a separate baseline. Sweep chunk size
@@ -106,6 +156,37 @@ ratios null. Item counts describe assignments, not time spent. Collect traces
 separately from timed runs. Plot median runtime and IQR against chunk size,
 speedup by workload, and per-block work distributions. Preserve seeds,
 configurations, raw samples and figure inputs.
+
+### Reading the scheduling results
+
+1. Compare `wall_ms_median` and the inclusive quartiles in `scheduling.csv`.
+   Wall time covers the in-memory analysis including transfers and host
+   interpretation. The speedup denominator is the dynamic median for that
+   raster, tile shape and K. The numerator is the corresponding contiguous
+   or cyclic median. A value below one is a slowdown. Keep the per-tile
+   reference separate because it changes the number of blocks.
+2. Examine `histogram_ms` and `rs_ms` in `samples.csv` using the same
+   CUDA event boundary for every policy. A change in the mixed layout may
+   reflect both local contention and different RS neighbourhoods. Check
+   the histogram time separately. One shared-bin update per pixel is an
+   algorithmic count. It measures neither serialization nor time stalled.
+3. Use `blocks.csv` to check the assignment. With 128 × 32 tiles the RS
+   domain has 4 × 33 = 132 tasks. K = 16 gives just 9 useful claims, so
+   **at least 71 of 80 blocks receive no groups**. This follows from the
+   geometry alone. The actual owners can vary between launches. Each
+   block makes one final exhausted claim. The instrumented launch records
+   9 + 80 = 89 queue atomics, separate from histogram atomics.
+4. Compare matched control medians in `controls.csv`. The control follows
+   the same task loop, grid, block and dynamic shared memory reservation
+   with an observable tile-ID checksum in place of data processing.
+   The dynamic minus static difference estimates coordination overhead.
+   Register pressure, occupancy and execution order can differ from the
+   real kernels. Keep the control delta separate from the wall-time delta.
+5. Inspect `report.json` for missing cases, hardware identity and raw
+   traces. Repeat the sweep in the same session if quartiles overlap.
+   Report variation across runs and avoid generalizing one seed or one
+   device to all images and GPUs. M08B holds the device count fixed, so
+   the scheduling speedup does not define strong-scaling efficiency.
 
 ## M07 sweep design
 

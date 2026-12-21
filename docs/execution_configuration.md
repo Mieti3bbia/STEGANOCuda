@@ -1,6 +1,6 @@
 # Execution configuration architecture
 
-**M04–M08A implementation and M08B–M09 design.** Both builds support `cpu`,
+**M04–M08B implementation and M09 design.** Both builds support `cpu`,
 `cpu-serial` and `cpu-threaded`. The CUDA-enabled build supports `cuda-naive` and `cuda-optimized` on one device per worker.
 Independent [M04](algorithm_traceability.md#m04-colab-validation) and
 [M05](algorithm_traceability.md#m05-colab-validation) runs passed on one Tesla T4 each.
@@ -270,8 +270,9 @@ Square and rectangular images follow the same rules.
 | `uniform` | Most significant eight bits of the next word |
 | `binary` | 255 if the high bit is set, 0 otherwise |
 | `skewed` | 255 if the top three bits are all set, 0 otherwise |
+| `mixed` | Reorder the seeded uniform raster. Put floor(count/2) occurrences of each value in an ascending prefix. Retain the remaining occurrences in their original relative order, taking the prefix samples from the end of each bin's occurrence list. |
 
-The last three distributions require an unsigned 32-bit `--seed`. Consume
+The last four distributions require an unsigned 32-bit `--seed`. Consume
 one [mt19937_64](https://eel.is/c%2B%2Bdraft/rand.predef) word per pixel
 in row-major order. This stream is independent of M03 test-bit generation.
 Record the distribution version, parameters, seed and raster fingerprint.
@@ -526,16 +527,44 @@ and counts with a separate serial batch outside the timed interval.
 
 See the [CPU study](experiments.md#m08a-cpu-study) for the two speedup baselines.
 
-## Controls planned after M08A
+## M08B GPU tile scheduling
 
-These are candidate spellings for **direct runtime inputs**. Add each to
-the public CLI and notebook only when its backend implements and validates
-it. File keys should use the same units and vocabulary. The [milestone checks](milestones.md)
-define the evidence required before use.
+Use the following command for one analysis and a new execution sidecar.
 
-| First stage | Proposed options | Applicability |
+```sh
+./build/cuda/steganocuda analyze --backend cuda-optimized --device 0 \
+  --synthetic mixed --width 2049 --height 1027 --seed 42 \
+  --traversal tiled --block-dim 32,8 --tile-width 64 --tile-height 16 \
+  --tile-schedule dynamic --num-blocks 80 --tiles-per-claim 4 \
+  --trace-assignments on --buffer-reuse on --warmup 3 --repetitions 30 \
+  --execution-output build/dynamic.json
+```
+
+This mode supports single-image `analyze` with `cuda-optimized`, tiled
+2D traversal for both kernels, block histogram aggregation, one stream,
+pageable host memory and synchronous whole-image transfers. Omitting
+`--tile-schedule` preserves the original 2D grid-stride traversal.
+
+| `--tile-schedule` | Grid | Ownership of linear tile IDs |
 | --- | --- | --- |
-| M08B | `--tile-schedule`, `--tiles-per-claim`, `--trace-assignments` | Proposed controls for one block per tile, contiguous, cyclic or dynamic assignment. Only dynamic claims accept a positive chunk size. Collect traces separately from timing. |
+| `per-tile` | Automatic | Block b owns tile b. Each kernel sizes its own grid. |
+| `contiguous` | Manual | For N tiles and B blocks each block gets floor(N/B) consecutive tiles. The first N mod B blocks each get one extra. |
+| `cyclic` | Manual | Block b visits b, b+B, b+2B and so on. |
+| `dynamic` | Manual | Thread 0 claims a ticket t. The block processes IDs from tK through min((t+1)K,N) exclusive. |
+
+Manual grids accept `--num-blocks` or `--grid-dim`. Flatten x first.
+Only dynamic mode accepts `--tiles-per-claim K` (positive, default 1).
+Every participating block issues a final exhausted claim. The two kernels
+have independent counters reset on every call. An empty RS domain launches
+no blocks and records no queue attempts.
+
+`--trace-assignments on` enables a separate instrumented pass and control
+timings. Use `--execution-output` in the direct CLI. The benchmark driver
+collects the record automatically. Tracing defaults to off and supports up
+to 1,048,576 tiles and 1,048,576 blocks per kernel. Larger timed jobs can
+run without traces subject to device limits. Scheduled kernels leave
+analytic thread metrics null. See the [experiment](experiments.md#m08b-scheduling-study)
+for block metrics and interpretation.
 
 ## Validation and run records
 
@@ -614,7 +643,8 @@ totals are zero. `driver_api_version` is the CUDA driver API level. See
 
 The notebook run directory provides source provenance, environment and
 JUnit results. Failed calls report a diagnostic and no successful sidecar.
-M07 stores benchmark cases in `report.json`. GPU tile scheduling fields for M08B remain reserved.
+M07 stores benchmark cases in `report.json`. For M08B, inspect
+`measurement.effective.assignment_traces` separately from `measurement.samples`.
 
 | Record | Required fields when applicable |
 | --- | --- |

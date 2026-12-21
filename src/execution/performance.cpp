@@ -85,7 +85,7 @@ void Performance::summarize() {
 }
 
 WorkDistribution work_distribution(const Launch& p) {
-    if (!p.work_items) return {};
+    if (!p.work_items || p.tuning.schedule != TileSchedule::legacy) return {};
     const auto& m = p.mapping;
     const auto x = distribution(m.columns, m.tile_width, p.grid.x, p.block.x);
     const auto y = distribution(m.rows, m.tile_height, p.grid.y, p.block.y);

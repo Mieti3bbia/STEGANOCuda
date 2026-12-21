@@ -5,9 +5,11 @@ import json
 from collections import Counter
 from contextlib import ExitStack
 from html import escape
+from curves import comparison_charts
 
 INTERVALS = ("allocation_ms", "h2d_ms", "kernel_ms", "d2h_ms", "compute_path_ms")
-TIMINGS = ("wall_ms", "cpu_ms", "one_gpu_ms", "one_worker_ms", "dispatch_ms", *INTERVALS)
+TIMINGS = ("wall_ms", "cpu_ms", "one_gpu_ms", "one_worker_ms", "dispatch_ms", *INTERVALS,
+           "histogram_ms", "rs_ms")
 IDENTITY = ("run_id", "id", "algorithm", "backend", "scope")
 METRICS = ("images", "pixels", "gpu_count", "speedup", "speedup_status", "images_per_s", "pixels_per_s",
            "throughput_status", "strong_scaling_speedup", "parallel_efficiency", "scaling_status",
@@ -15,7 +17,8 @@ METRICS = ("images", "pixels", "gpu_count", "speedup", "speedup_status", "images
 LAUNCH = ("kernel", "status", "instances", "geometry", "block_dim", "grid_dim", "blocks", "threads_per_block",
           "launched_threads", "work_items", "threads_with_work", "thread_efficiency",
           "load_balance_efficiency", "theoretical_occupancy", "traversal", "elements_per_thread",
-          "tile_width", "tile_height", "aggregation", "reduction", "memory_strategy")
+          "tile_width", "tile_height", "aggregation", "reduction", "memory_strategy",
+          "tile_schedule", "tile_count", "tiles_per_claim", "trace_assignments")
 
 
 def encoded(data):
@@ -48,6 +51,10 @@ class Archive(ExitStack):
             self.samples = self.table("samples.csv", [*IDENTITY, "repetition", *TIMINGS, "workers",
                                                       "cpu_stages", "peak_raster_bytes"])
             self.kernels = self.table("kernels.csv", [*IDENTITY, "image_ids", "uuid", "sm_count", *LAUNCH])
+            if "scheduling" in self.header.get("config", {}):
+                self.blocks = self.table("blocks.csv", ["run_id", "id", "kernel", "unit", "block", "tiles",
+                                                       "items", "attempts"])
+                self.controls = self.table("controls.csv", ["run_id", "id", "kernel", "repetition", "control_ms"])
             return self
         except Exception:
             self.close()
@@ -83,18 +90,48 @@ class Archive(ExitStack):
             label = (f'{basic["id"]}  ·  {summary["schedule"]}  ·  '
                      f'p={summary["cpu_threads"]}  ·  chunk={summary["chunk_size"]}')
         key = basic["scope"], basic["algorithm"]
-        self.plots.setdefault(key, []).append((label, summary["wall_ms"], summary["speedup"],
-                                              summary["strong_scaling_speedup"], summary["parallel_efficiency"]))
+        if not {"comparison", "scheduling"}.intersection(self.header.get("config", {})):
+            self.plots.setdefault(key, []).append((label, summary["wall_ms"], summary["speedup"],
+                                                  summary["strong_scaling_speedup"], summary["parallel_efficiency"]))
 
     def launches(self, basic, effective, ids):
         device = effective["device"]
+        if "scheduling" in self.header.get("config", {}):
+            for trace in effective["assignment_traces"]:
+                info = dict(basic, kernel=trace["kernel"], unit=trace["unit"])
+                for b, items in enumerate(trace["items_per_block"]):
+                    self.blocks.writerow(dict(info, block=b, items=items, tiles=trace["tiles_per_block"][b],
+                                              attempts=trace["attempts_per_block"][b]))
+                for i, ms in enumerate(trace["control_ms"], 1):
+                    self.controls.writerow(dict(info, repetition=i, control_ms=ms))
         for k in effective["kernels"]:
             self.kernels.writerow({**basic, "image_ids": encoded(ids), "uuid": device["uuid"],
                                    "sm_count": device["sm_count"], **k,
                                    "block_dim": encoded(k["block_dim"]), "grid_dim": encoded(k["grid_dim"])})
 
-    def finish(self, footer):
+    def finish(self, footer, study=None):
         figures = []
+        if "scheduling" in self.header.get("config", {}):
+            data = footer["scheduling"] = study.summary()
+            points = data["points"]
+            columns = dict.fromkeys(k for p in points for k in p)
+            table = self.table("scheduling.csv", ["run_id", *columns])
+            for point in points:
+                table.writerow(dict(run_id=self.header.get("run_id"), **point))
+            for filename, svg in study.charts(points):
+                (self.path / filename).write_text(svg, encoding="utf-8")
+                figures.append(filename)
+        elif study is not None:
+            data = footer["comparison"] = study.summary()
+            for name, rows in (("comparison", data["points"]), ("break-even", data["break_even"])):
+                table = self.table(name + ".csv", ["run_id", *rows[0]])
+                for row in rows:
+                    table.writerow(dict(run_id=self.header.get("run_id"),
+                                        **{k: encoded(v) if isinstance(v, list) else v for k, v in row.items()}))
+            for dist, curve in study.curves.items():
+                for filename, svg in comparison_charts(dist, list(curve.values())):
+                    (self.path / filename).write_text(svg, encoding="utf-8")
+                    figures.append(filename)
         for (scope, method), points in self.plots.items():
             for index, kind in enumerate(("time", "speedup", "scaling", "efficiency"), 1):
                 data = [(p[0], p[1], p[index] if index > 1 else p[2]) for p in points if p[index] is not None]

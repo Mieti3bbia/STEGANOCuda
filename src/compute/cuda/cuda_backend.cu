@@ -3,6 +3,8 @@
 
 #include <cuda_runtime.h>
 #include "optimized_pipeline.cuh"
+#include "tile_pipeline.cuh"
+#include "stegano/statistics/result_comparator.hpp"
 
 #include <algorithm>
 #include <iomanip>
@@ -116,6 +118,7 @@ public:
     void preview(Operation op, std::size_t width, std::size_t height) override;
 
     domain::RawAnalysis analyze_raw(const Image& image) override;
+    void check_tiles(const Image&, const domain::RawAnalysis&, unsigned, unsigned) override;
     std::vector<domain::RawAnalysis> analyze_packed(const std::vector<Image>& images) override;
     Image generate_fixture(const Image& cover, domain::FixtureConfig config) override;
     domain::RawFidelity verify_fixture(const Image& cover, const Image& test,
@@ -123,12 +126,15 @@ public:
 
 private:
     bool optimized() const { return config_.backend == "cuda-optimized"; }
+    bool scheduled() const { return config_.tuning[0].schedule != TileSchedule::legacy; }
 
     void start() {
         started_ = gpu::Clock::now();
         run_.timings = {};
         check(cudaSetDevice(run_.ordinal), "select owning device");
         run_.launches.clear();
+        run_.tile_reference_checked = false;
+        run_.tile_traces.clear();
     }
 
     void finish() {
@@ -162,7 +168,10 @@ void CudaBackend::preview(Operation op, std::size_t width, std::size_t height) {
     start();
     const auto n = Image::checked_pixel_count(width, height);
     std::uint64_t bytes{};
-    if (optimized()) {
+    if (scheduled()) {
+        if (op != Operation::analyze) throw InvalidLaunch("tile scheduling requires analyze");
+        bytes = gpu::tiles::prepare(config_, run_, width, height, true);
+    } else if (optimized()) {
         const auto p = gpu::prepare_pipeline({op, width, height, nullptr}, config_, run_);
         bytes = checked_product(p.device_bytes, config_.memory.streams, "device workspace");
         run_.staging_bytes = checked_product(p.pinned_bytes, config_.memory.streams, "pinned staging");
@@ -199,7 +208,9 @@ domain::RawAnalysis CudaBackend::analyze_raw(const Image& image) {
     const auto n = valid_pixels(image);
     start();
     gpu::AnalysisCounters values{};
-    if (optimized()) {
+    if (scheduled()) {
+        values = gpu::tiles::execute(image, config_, run_, workspace_);
+    } else if (optimized()) {
         // M05 splits the image into row bands inside gpu::execute. All
         // streams finish and their counts are combined before we return.
         values = gpu::execute({Operation::analyze, image.width(), image.height(), image.pixels().data()},
@@ -245,7 +256,26 @@ domain::RawAnalysis CudaBackend::analyze_raw(const Image& image) {
     return raw;
 }
 
+void CudaBackend::check_tiles(const Image& image, const domain::RawAnalysis& result,
+                              unsigned warmup, unsigned repeats) {
+    if (!scheduled()) return;
+    // The paired runner already checked every sample against serial CPU.
+    // Use the ordinary M04 backend on this same device as a second reference.
+    workspace_.release();
+    ExecutionConfig baseline;
+    baseline.backend = "cuda-naive";
+    baseline.device = config_.device;
+    CudaBackend reference(baseline);
+    statistics::require_agreement(reference.analyze_raw(image), result);
+    if (config_.tuning[0].trace_assignments) {
+        const auto traced = gpu::tiles::diagnose(image, run_, warmup, repeats);
+        statistics::require_agreement(result, unpack(traced, image));
+    }
+    run_.tile_reference_checked = true;
+}
+
 std::vector<domain::RawAnalysis> CudaBackend::analyze_packed(const std::vector<Image>& images) {
+    if (scheduled()) throw InvalidLaunch("tile scheduling requires single-image analyze");
     if (!optimized() || images.empty() || config_.memory.streams != 1 ||
         config_.memory.chunk_rows || config_.memory.asynchronous) {
         throw InvalidLaunch("batched transfers require cuda-optimized, one synchronous stream and whole images");

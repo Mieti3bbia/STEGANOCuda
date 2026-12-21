@@ -43,6 +43,22 @@ struct Mapping {
     // resolve_grid() on the host and visit() on the GPU count the same tiles.
     STEGANO_HD Index tiles_x() const { return columns / tile_width + (columns % tile_width != 0); }
     STEGANO_HD Index tiles_y() const { return rows / tile_height + (rows % tile_height != 0); }
+    STEGANO_HD Index tiles() const { return tiles_x() * tiles_y(); }
+
+    // Both legacy traversal and M08B use the same clipped rectangle and
+    // intra-block strides. Only the source of the tile coordinates changes.
+    template<class Visit>
+    STEGANO_HD void visit_tile(Index column, Index row, unsigned tx, unsigned ty,
+                               unsigned dx, unsigned dy, Visit fn) const {
+        const auto left = column * tile_width;
+        const auto top = row * tile_height;
+        const auto width = columns - left < tile_width ? columns - left : tile_width;
+        const auto height = rows - top < tile_height ? rows - top : tile_height;
+        WorkCursor item{width, height, tx, tx, ty, dx, dy};
+        for (; item.valid(); item.advance()) {
+            fn((top + item.y) * columns + left + item.x);
+        }
+    }
 
     template<class Visit>
     STEGANO_HD void visit(unsigned bx, unsigned by, unsigned gx, unsigned gy,
@@ -51,21 +67,35 @@ struct Mapping {
         //    smaller manual grid the same block visits several regions.
         WorkCursor tile{tiles_x(), tiles_y(), bx, bx, by, gx, gy};
         for (; tile.valid(); tile.advance()) {
-            const auto left = tile.x * tile_width;
-            const auto top = tile.y * tile_height;
-
-            // 2. Clip the last column and row of tiles to the work domain.
-            //    An idle thread skips fn but still reaches kernel barriers.
-            const auto width = columns - left < tile_width ? columns - left : tile_width;
-            const auto height = rows - top < tile_height ? rows - top : tile_height;
-
-            // 3. Thread (tx, ty) visits positions spaced by blockDim (dx, dy).
-            //    The callback receives a row-major pixel or group index.
-            WorkCursor item{width, height, tx, tx, ty, dx, dy};
-            for (; item.valid(); item.advance()) {
-                fn((top + item.y) * columns + left + item.x);
-            }
+            visit_tile(tile.x, tile.y, tx, ty, dx, dy, fn);
         }
+    }
+};
+
+enum class TileSchedule { legacy, per_tile, contiguous, cyclic, dynamic };
+
+// Linear tile IDs run across the image first. The first remainder blocks
+// get one extra tile. Device code and coverage tests share this arithmetic.
+struct TileRange {
+    using Index = WorkCursor::Index;
+    Index first, end, stride;
+
+    STEGANO_HD static TileRange fixed(TileSchedule policy, Index tiles, Index blocks, Index block) {
+        if (policy == TileSchedule::contiguous) {
+            const auto q = tiles / blocks, r = tiles % blocks;
+            const auto start = block * q + (block < r ? block : r);
+            return {start, start + q + (block < r), 1};
+        }
+        // With exactly one block per tile this is a single visit.
+        return {block, tiles, blocks};
+    }
+
+    // The global queue counts tickets, not pixels. Reject exhausted tickets
+    // before multiplying, even for an oversized last claim.
+    STEGANO_HD static TileRange claim(Index tiles, unsigned chunk, Index ticket) {
+        if (!tiles || ticket > (tiles - 1) / chunk) return {tiles, tiles, 1};
+        const auto start = ticket * chunk;
+        return {start, tiles - start < chunk ? tiles : start + chunk, 1};
     }
 };
 

@@ -5,7 +5,12 @@ M06 [passed CPU and single-GPU validation](algorithm_traceability.md#m06-colab-v
 on 18 December 2026. Execution on two physical GPUs remains unverified.
 M07 implements [bounded sweeps](../benchmarks/README.md). The smoke benchmark
 passed on CPU and one Tesla T4. The extended scaling experiment remains open.
-M08A passed CPU validation locally and on Colab. M08B and M09 are planned. This document refines
+M08A passed CPU validation locally and on Colab. M07B passed the
+[four-backend comparison on a Tesla T4](algorithm_traceability.md#m07b-colab-validation)
+on 20 December 2026.
+M08B passed [host checks](algorithm_traceability.md#m08b-validation) and
+[single-GPU validation on a Tesla T4](algorithm_traceability.md#m08b-colab-validation).
+M09 is planned. This document refines
 [the original sequence](../Documents/SteganoCUDA_Implementation_Context.md)
 §11 using the [execution configuration architecture](execution_configuration.md)
 and the [specification](../Documents/SteganoCUDA_Project_Specification.pdf)
@@ -24,7 +29,8 @@ validated implementation are separate kinds of evidence.
 | [M06](#m06-multi-gpu-execution) · FR07 | Static distribution of independent images | [19 CPU and four CUDA tests passed on one Tesla T4](algorithm_traceability.md#m06-colab-validation). Only `cuda.multi_gpu` was skipped. |
 | [M07](#m07-benchmarking) · FR08 | Controlled parameter sweeps | [20 CPU and four CUDA tests passed on Colab](algorithm_traceability.md#m07-colab-validation). Five measured cases and one equivalent request. |
 | [M08A](#m08a-cpu-threading-and-scheduling) · FR09 and FR11 | CPU threading and scheduling | 22 CPU tests passed [locally](algorithm_traceability.md#m08a-cpu-validation) and [on Colab](algorithm_traceability.md#m08a-colab-validation). All 16 CPU benchmark cases passed. |
-| [M08B](#m08b-gpu-workload-distribution-and-dynamic-scheduling) · Paper focus | Static and dynamic tile assignment on one GPU | Exact coverage, measured assignments and controlled performance comparisons |
+| [M07B](#m07b-comparative-performance) · FR08, RQ1 and RQ2 | Size, distribution and crossover | [Local CPU checks](algorithm_traceability.md#m07b-validation) and [72 cases on Colab](algorithm_traceability.md#m07b-colab-validation). All four backends agreed on 18 inputs. |
+| [M08B](#m08b-gpu-workload-distribution-and-dynamic-scheduling) · Paper focus | Static and dynamic tile assignment on one GPU | [25 CPU and five CUDA tests passed](algorithm_traceability.md#m08b-colab-validation). All 36 cases passed with 1,080 paired samples. |
 | [M09](#m09-final-integration) | CLI, notebook and documentation | Full regression matrix, replayable artifacts and explicit gaps |
 
 Retain the existing scientific methods and all M00–M03 regression checks.
@@ -228,8 +234,8 @@ leaves physical validation pending without blocking M07 on available devices.
 The [benchmark command](../benchmarks/README.md) supports explicit cases,
 lazy products and CSV, JSON and SVG output. See [CPU coverage and single-GPU results](algorithm_traceability.md#m07-benchmark-validation).
 
-Reserve case fields for the [M08B scheduling study](experiments.md#m08b-scheduling-study).
-Keep unsupported cases explicit until the corresponding kernels exist.
+The [M08B scheduling study](experiments.md#m08b-scheduling-study) uses the same
+case protocol and records unavailable devices explicitly.
 
 - Accept versioned configuration files, explicit cases and Cartesian products.
   Sweep independent block counts, thread or warp requests, block and grid
@@ -264,10 +270,30 @@ and a [16-case study](experiments.md#m08a-cpu-study). No CUDA toolkit is require
   error isolation. Record actual assignments, per-worker time, idle time
   when observable, peak memory and total makespan.
 
+## M07B comparative performance
+
+The [comparative study](experiments.md#m07b-crossover-study) reuses the M07
+timers and M08A CPU backend. Check the following before using data in the paper.
+
+| Stage | Required evidence |
+| --- | --- |
+| M07B.1 | Serial CPU, threaded CPU, naive CUDA and optimized CUDA agree on identical rasters. |
+| M07B.2 | Increase square sides from 32 to 8192 with fixed per-backend settings. |
+| M07B.3 | Identify observed crossover intervals, ties, reversals and missing points. |
+| M07B.4 | Compare naive and optimized median wall times within one run and GPU. |
+| M07B.5 | Retain allocation, H2D and D2H samples and medians for both CUDA variants. |
+| M07B.6 | Distinguish kernel-only ratios from full in-memory analysis. |
+| M07B.7 | Separate uniform and skewed inputs with fixed seed and matched raster IDs. |
+| M07B.8 | Export tables, raw data and size curves. Keep partial and CPU-only runs identifiable. |
+
 ## M08B GPU workload distribution and dynamic scheduling
 
-**Planned research priority.** M06 assigns images to devices. M08B assigns
-tiles of one image to CUDA blocks on one device. Start with histogram and RS.
+**Research priority.** M06 assigns images to devices. M08B assigns
+tiles of one image to CUDA blocks on one device for histogram and RS.
+The [36-case experiment](../benchmarks/configs/scheduling.json) ran on
+one Tesla T4 on 20 December 2026. The [verified results](algorithm_traceability.md#m08b-colab-validation)
+cover all seven stages. Repeat [Colab 12c](colab_workflow.md#validate-m08b-on-colab)
+across sessions and seeds before generalizing the observed differences.
 
 | Stage | Scope | Acceptance evidence |
 | --- | --- | --- |

@@ -34,7 +34,8 @@ target_include_directories(stegano_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/in
 
 add_library(stegano_execution STATIC src/execution/config.cpp src/execution/cpu_schedule.cpp
                                     src/execution/batch.cpp src/execution/launch.cpp
-                                    src/execution/optimization.cpp src/execution/performance.cpp)
+                                    src/execution/optimization.cpp src/execution/performance.cpp
+                                    src/execution/tile_schedule.cpp)
 target_include_directories(stegano_execution PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(stegano_execution PRIVATE Threads::Threads)
 
@@ -147,6 +148,7 @@ add_cli_test(execution execution_cli)
 add_unit(execution.batch batch stegano_analysis)
 add_cli_test(batch batch_cli)
 add_unit(execution.cpu_threaded cpu_threaded stegano_analysis)
+add_unit(execution.tile_schedule tile_schedule stegano_analysis)
 if(Python3_Interpreter_FOUND)
     add_test(NAME cli.benchmark COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/benchmark.py" "$<TARGET_FILE:steganocuda>")
@@ -154,6 +156,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME cli.cpu_threaded COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/cpu_threaded.py" "$<TARGET_FILE:steganocuda>")
     set_tests_properties(cli.cpu_threaded PROPERTIES LABELS "cpu")
+    add_test(NAME cli.comparison COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/benchmark_comparison.py" "$<TARGET_FILE:steganocuda>")
+    set_tests_properties(cli.comparison PROPERTIES LABELS "cpu")
+    add_test(NAME cli.scheduling COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/benchmark_scheduling.py" "$<TARGET_FILE:steganocuda>")
+    set_tests_properties(cli.scheduling PROPERTIES LABELS "cpu")
 endif()
 
 if(STEGANO_ENABLE_CUDA)
@@ -169,8 +177,9 @@ if(STEGANO_ENABLE_CUDA)
 
     add_cuda_test(agreement backend_agreement)
     add_cuda_test(optimized optimized)
+    add_cuda_test(tile_schedule tile_cuda)
     add_cuda_test(batch batch_cuda)
     add_test(NAME cuda.multi_gpu COMMAND test_batch_cuda "${fixtures}" multi)
-    set_tests_properties(build.cuda cuda.agreement cuda.optimized cuda.batch cuda.multi_gpu PROPERTIES
+    set_tests_properties(build.cuda cuda.agreement cuda.optimized cuda.tile_schedule cuda.batch cuda.multi_gpu PROPERTIES
         LABELS "cuda" SKIP_RETURN_CODE 77)
 endif()

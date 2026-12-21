@@ -47,6 +47,8 @@ std::string_view usage() {
         "  histogram-, rs-, fixture- or fidelity- for kernel-specific overrides.\n"
         "CUDA optimized only (merge- sets separate 1D partial histogram merge geometry):\n"
         "  [--traversal stride --elements-per-thread E | --traversal tiled --tile-width W --tile-height H]\n"
+        "  Tiled analyze: --tile-schedule per-tile|contiguous|cyclic|dynamic [--trace-assignments on|off]\n"
+        "  Use auto grid for per-tile, --num-blocks N otherwise. Dynamic takes --tiles-per-claim K.\n"
         "  Histogram: [--aggregation-strategy global|warp|block|partial] [--memory-strategy global|shared]\n"
         "  Shared histogram: [--partial-histograms P] [--padding N]\n"
         "  RS and fidelity: [--reduction-strategy thread|shared|shuffle]\n"
@@ -56,7 +58,7 @@ std::string_view usage() {
 #else
         "] (CPU-only build)\n"
 #endif
-        "Synthetic: uniform, binary and skewed require --seed. Constant accepts\n"
+        "Synthetic: uniform, binary, skewed and mixed require --seed. Constant accepts\n"
         "  --intensity 0..255. Gradient and checkerboard need no further options.\n"
         "\nRead one binary PGM (P5, maxval 255). Copy preserves all pixels and\n"
         "writes a canonical header. Existing files are never overwritten.\n"
@@ -222,6 +224,8 @@ Options parse_workload(std::string_view command, execution::Options request,
     opts.format = parse_format(take(flags, "--format"), !generate && !opts.output.empty());
     opts.performance = parse_timing(flags, opts);
     opts.execution = execution::parse_config(flags, *operation);
+    if (opts.execution->tuning[0].trace_assignments && !benchmark_job_limit && opts.execution_output.empty())
+        throw std::invalid_argument("--trace-assignments on requires --execution-output");
     return opts;
 }
 

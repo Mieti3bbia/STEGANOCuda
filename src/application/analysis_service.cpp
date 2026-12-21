@@ -7,12 +7,15 @@ namespace stegano::application {
 domain::AnalysisResult AnalysisService::analyze(const domain::Image& image,
                                                compute::IComputeBackend& backend,
                                                execution::Performance* performance) {
-    return BenchmarkRunner::run(backend, performance,
+    auto result = BenchmarkRunner::run(backend, performance,
         [&](auto& worker) { return worker.analyze_raw(image); },
         [&](auto& worker, domain::RawAnalysis raw) {
             return statistics::StatisticsInterpreter::interpret(
                 image.width(), image.height(), std::string(worker.name()), std::move(raw));
         });
+    backend.check_tiles(image, result.raw, performance ? performance->warmup : 0,
+                        performance ? performance->repetitions : 1);
+    return result;
 }
 
 std::vector<domain::AnalysisResult> AnalysisService::analyze_group(
