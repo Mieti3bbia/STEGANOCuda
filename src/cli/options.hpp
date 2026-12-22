@@ -14,6 +14,9 @@ struct Options {
     execution::Options requested;
     std::string input, output, manifest, cover, execution_output;
     io::ReportFormat format{io::ReportFormat::text};
+    // Interactive requests include the effective configuration on stdout. Keep this response
+    // separate from the file formats used for experiment replay.
+    bool inline_analysis{};
     std::optional<domain::MatrixConfig> matrix;
     domain::FixtureConfig trial{};
     // info and copy do not create a computation backend.

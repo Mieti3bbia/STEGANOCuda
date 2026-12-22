@@ -69,6 +69,9 @@ void number(std::ostream& out, std::optional<double> value, const char* missing)
 } // namespace
 
 void detail::analysis_json(JsonObject& out, const domain::AnalysisResult& r, std::string_view source) {
+    // The CLI and notebook share one schema. The histogram array index is the intensity, so
+    // retain empty bins. Optional indicators use null and a status to distinguish unavailable
+    // estimates from a measured zero.
     out.field("schema", "steganocuda.analysis.v1");
     out.field("source", source);
     out.field("backend", r.backend);

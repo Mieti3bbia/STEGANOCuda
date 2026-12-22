@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOKS = ROOT / "notebooks"
 TEMPLATE = NOTEBOOKS / "SteganoCUDA_Colab.ipynb"
 OUTPUT = NOTEBOOKS / "SteganoCUDA_Standalone.ipynb"
-DELIVERY = ROOT / "build" / "SteganoCUDA-Consegna.zip"
+DELIVERY = ROOT / "build" / "SteganoCUDA-Submission.zip"
 
 def cell(name, source, kind="code"):
     item = {"cell_type": kind, "id": name, "metadata": {}, "source": source.strip().splitlines(True)}
@@ -43,26 +43,52 @@ def file_cell(name, data):
 # Lead with the computational differences. Supporting code follows in groups
 # that can be collapsed from the Colab table of contents.
 READING_ORDER = {
-    "A · Dal backend ai thread": [
+    "A · From backend to threads": [
         "src/compute/cuda/cuda_backend.cu", "src/compute/cuda/launch_plan.cuh",
         "src/execution/launch.cpp", "include/stegano/execution/traversal.hpp",
         "src/compute/cuda/kernels/pixel_ops.cuh",
     ],
-    "B · CUDA naive": [
+    "B · Naive CUDA": [
         "src/compute/cuda/kernels/naive.cuh", "src/compute/cuda/naive_pipeline.cuh",
     ],
-    "C · CUDA ottimizzata": [
+    "C · Optimized CUDA": [
         "src/compute/cuda/kernels/optimized.cuh", "src/compute/cuda/optimized_pipeline.cuh",
         "src/compute/cuda/workspace.cuh",
     ],
-    "D · Scheduling delle tile sulla GPU": [
+    "D · GPU tile scheduling": [
         "src/compute/cuda/kernels/scheduled.cuh", "src/compute/cuda/tile_pipeline.cuh",
         "src/execution/tile_schedule.cpp",
     ],
-    "E · CPU seriale e multithread": [
+    "E · Serial and threaded CPU": [
         "src/compute/cpu/cpu_serial_backend.cpp", "src/compute/cpu/cpu_threaded_backend.cpp",
         "src/compute/cpu/operations.hpp", "src/execution/cpu_schedule.cpp",
     ],
+}
+
+
+# Each note introduces the code immediately below it in Colab's outline.
+GUIDE = {
+    "A": "Start with `analyze_raw`. The backend selects a variant, the planner derives each grid "
+         "and the cursor maps block and thread indices to image coordinates.",
+    "B": "Follow a pixel to `atomicAdd`. Each thread updates a global counter. "
+         "Consider what happens when many pixels share an intensity.",
+    "C": "Compare `clear_histogram`, `shared_histogram` and `flush_histogram`. "
+         "Each block owns its shared memory. Barriers separate zeroing, counting and reading totals.",
+    "D": "A tile covers a region of data. A block is a group of threads that may process many "
+         "tiles. Find `tasks` to compare fixed assignments with a dynamic queue.",
+    "E": "Trace the four pixels in `observe_group` through the serial loop. Then follow "
+         "`run_cpu_stage` to see which worker takes a range and how private counters prevent "
+         "workers from writing to the same location.",
+    "F": "`Image` owns the pixels. `RawAnalysis` stores integer counts. `AnalysisResult` adds "
+         "interpreted indicators. `IComputeBackend` gives all backends a common interface.",
+    "G": "Follow `main.cpp → AnalysisService → StatisticsInterpreter → ReportWriter`. "
+         "Section 06c calls `analyze` and reads JSON from the local process.",
+    "H": "Configurations, repeated measurements and plots belong to the experiment workflow. "
+         "Section 06c runs only the analyzer.",
+    "I": "The tests exercise boundary cases. `tiny.pgm` is too narrow for RS. "
+         "`analysis.pgm` is the example you can select in 06c.",
+    "J": "CMake links available backends into the executable. The image workflow builds "
+         "only `steganocuda`. Sections 07–13 use the verification scripts.",
 }
 
 
@@ -70,42 +96,44 @@ def source_cells(sources):
     remaining = dict(sources)
     groups = dict(READING_ORDER)
     selected = {name for names in groups.values() for name in names}
-    for title, prefix in (("F · Interfacce", "include/"), ("G · Applicazione e CLI", "src/"),
-                          ("H · Benchmark", "benchmarks/"), ("I · Test e immagini", "tests/"),
-                          ("J · Compilazione", ("scripts/", "CMakeLists.txt"))):
+    for title, prefix in (("F · Interfaces", "include/"), ("G · Application and CLI", "src/"),
+                          ("H · Benchmark", "benchmarks/"), ("I · Tests and fixtures", "tests/"),
+                          ("J · Build", ("scripts/", "CMakeLists.txt"))):
         groups[title] = sorted(n for n in sources if n.startswith(prefix) and n not in selected)
     for index, (title, names) in enumerate(groups.items()):
-        yield cell(f"group-{index}", "### " + title, "markdown")
+        yield cell(f"group-{index}", f"### {title}\n\n{GUIDE[title[0]]}", "markdown")
         for name in names:
             yield file_cell(name, remaining.pop(name))
     if remaining:
         raise ValueError(f"Ungrouped files: {list(remaining)}")
 
 
-INTRODUCTION = """# 01 · SteganoCUDA con sorgenti inclusi
+INTRODUCTION = """# SteganoCUDA · Standalone edition
 
-Questa versione contiene il progetto eseguibile. Apri **solo questo notebook** su Colab ed esegui le celle in ordine. Non occorrono un account GitHub, un archivio da caricare o un secondo notebook. Servono un ambiente Linux con Python, Bash, CMake, CTest e un compilatore C++17. Per i test GPU servono anche CUDA e una GPU compatibile.
+Open this notebook in Colab and run the cells in order. All project sources are included, so you can run without a GitHub account or a separate source upload. Use a Linux runtime with Python, Pillow for image input, Bash, CMake, CTest and a C++17 compiler. GPU tests also need CUDA and a compatible GPU.
 
-Nell'indice, la sezione **05** contiene i file originali in chiaro. Le sezioni **B**, **C** e **D** affiancano ogni kernel alla funzione che lo lancia. La sezione **06** verifica e scrive i file in una nuova cartella temporanea. Le sezioni successive compilano ed eseguono quei file."""
+Section **05** contains the readable source files. Groups **B**, **C** and **D** pair each CUDA kernel with its launch code. Section **06** verifies the contents and writes them to a new temporary directory. Subsequent cells build and run those files."""
 
-CHECKOUT = """## 05 · Sorgenti incorporati
+CHECKOUT = """## 05 · Embedded sources
 
-Ogni cella aggiunge un file a `source_files`. I file di testo sono leggibili direttamente, le due immagini PGM sono sequenze di byte. Puoi usare l'indice per consultare i gruppi, ma eseguili tutti prima della sezione 06. Se ripeti l'inizializzazione devi rieseguire anche le celle dei file."""
+Each cell adds a file to `source_files`. You can read the text files directly. The two PGM fixtures appear as byte sequences. Use the table of contents to browse the groups. Execute every file cell before section 06. If you rerun initialization, rerun the file cells as well."""
 
 INITIALIZE = """import hashlib
 import io
 import zipfile
 
+# Reset the file map. Each source cell below restores one path and its bytes.
 revision = None
 source_files = {}"""
 
 INSTALL = '''revision = None
+# Deterministic ordering exposes skipped or modified source cells before compilation.
 payload = pack_sources(source_files)
 SNAPSHOT_SHA256 = hashlib.sha256(payload).hexdigest()
 if SNAPSHOT_SHA256 != EXPECTED_SHA256:
-    raise RuntimeError("Sorgenti mancanti o modificati. Riesegui tutte le celle della sezione 05.")
+    raise RuntimeError("Missing or modified sources. Run every cell in section 05 again.")
 
-# Ogni prova parte da una cartella vuota. Nessun accesso al repository remoto.
+# Write the embedded sources to a fresh directory without contacting a remote repository.
 CHECKOUT = Path(tempfile.mkdtemp(prefix="stegano-standalone-", dir="/content"))
 for name, data in source_files.items():
     path = CHECKOUT / name
@@ -113,7 +141,7 @@ for name, data in source_files.items():
     path.write_bytes(data)
 
 SOURCE = "snapshot"
-SNAPSHOT_DIRTY = True  # Nessun commit Git certificato per questa copia.
+SNAPSHOT_DIRTY = True  # This snapshot has no verified Git commit.
 revision = SNAPSHOT_SHA256
 
 def source_metadata():
@@ -121,11 +149,12 @@ def source_metadata():
                 provenance="embedded notebook sources")
 
 def revision_matches():
+    # Check the files on disk again before calling the CLI.
     return revision == EXPECTED_SHA256 and all(
         (CHECKOUT / name).read_bytes() == data for name, data in source_files.items())
 
-print("File verificati", len(source_files), "in", CHECKOUT)
-print("SHA-256 dei sorgenti", revision)'''
+print("Verified files", len(source_files), "in", CHECKOUT)
+print("Source SHA-256", revision)'''
 
 
 def generate():
@@ -138,7 +167,7 @@ def generate():
         "source-settings": [],
         "checkout": [cell("checkout", CHECKOUT, "markdown")],
         "initialize": [cell("initialize", INITIALIZE), *source_cells(sources)],
-        "synchronize": [cell("synchronize", "## 06 · Verifica e scrivi i sorgenti", "markdown")],
+        "synchronize": [cell("synchronize", "## 06 · Verify and write the sources", "markdown")],
         "sync": [cell("sync", sync)],
     }
     cells = []
@@ -160,7 +189,7 @@ def generate():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Fail if the standalone notebook is stale")
-    parser.add_argument("--package", action="store_true", help="Bundle both notebooks in build/SteganoCUDA-Consegna.zip")
+    parser.add_argument("--package", action="store_true", help="Bundle both notebooks in build/SteganoCUDA-Submission.zip")
     args = parser.parse_args()
     expected = generate()
     if args.check:

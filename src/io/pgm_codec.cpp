@@ -30,6 +30,8 @@ int peek_header(std::istream& input) {
 }
 
 std::size_t read_number(std::istream& input, const char* field) {
+    // In the PGM header, comments and whitespace separate decimal numbers. Check each digit
+    // before multiplying by ten to prevent oversized dimensions from wrapping to small values.
     if (!is_space(peek_header(input))) {
         throw std::runtime_error(std::string("missing separator before PGM ") + field);
     }
@@ -57,6 +59,8 @@ std::size_t read_number(std::istream& input, const char* field) {
 } // namespace
 
 domain::Image PgmCodec::read(const std::filesystem::path& path) {
+    // The Colab form in 06c prepares an oriented grayscale P5 file. From here on each pixel
+    // occupies one byte in contiguous rows with linear index y * width + x.
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         throw std::runtime_error("cannot open input: " + path.string());
@@ -73,6 +77,8 @@ domain::Image PgmCodec::read(const std::filesystem::path& path) {
     if (!is_space(peek_header(input))) {
         throw std::runtime_error("missing PGM raster delimiter");
     }
+    // Consume the delimiter after 255 exactly once. The first image byte may have intensity 10
+    // (LF), 32 (space) or 35 (#). Continuing to parse text here would corrupt the first row.
     const int delimiter = input.get();
 
     // Validate the file extent before allocating from untrusted dimensions.

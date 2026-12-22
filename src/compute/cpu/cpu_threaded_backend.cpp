@@ -82,6 +82,9 @@ public:
         const auto width = image.width();
         cpu::validate_image(image);
 
+        // Thread w writes only to local[w]. Even a constant image where every increment targets
+        // the same bin needs no atomic histogram updates. The scheduler assigns half-open ranges
+        // [first,end).
         std::vector<Local<RawAnalysis>> local(run_.config.threads);
         run_.local_bytes = local.size() * sizeof(local.front());
         stage("histogram", "pixels", pixels.size(), [&](unsigned w, std::size_t first, std::size_t end) {
@@ -96,6 +99,10 @@ public:
         stage("rs", "groups", columns * image.height(), [&](unsigned w, std::size_t first, std::size_t end) {
             auto& rs = local[w].counts.rs;
             rs.groups += end - first;
+            // first indexes groups. The quotient and remainder locate a row and column in a
+            // domain of width floor(width/4). Process only the contiguous groups left in that
+            // row, then recompute the address from the actual pixel width. A chunk may span
+            // several rows.
             while (first < end) {
                 const auto col = first % columns;
                 const auto n = std::min(columns - col, end - first);
@@ -104,6 +111,8 @@ public:
                 first += n;
             }
         });
+        // Both stages have joined their threads. Merge private counts without locks. The integer
+        // sum is independent of task assignment and completion order.
         RawAnalysis result;
         for (const auto& worker : local) merge(result, worker.counts);
         finish(start);

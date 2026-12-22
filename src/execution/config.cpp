@@ -78,6 +78,8 @@ std::string take(Options& pending, const std::string& key) {
 }
 
 std::optional<BlockChoice> parse_block(Options& pending, const std::string& prefix) {
+    // A block can be specified in three ways. Convert a warp count into threads only once the
+    // device's warp size is known.
     const auto block = take(pending, prefix + "block-dim");
     const auto threads = take(pending, prefix + "threads-per-block");
     const auto warps = take(pending, prefix + "warps-per-block");
@@ -97,6 +99,8 @@ std::optional<BlockChoice> parse_block(Options& pending, const std::string& pref
 }
 
 std::optional<GridChoice> parse_grid(Options& pending, const std::string& prefix) {
+    // An explicit grid fixes the block count. An automatic axis or a limit gives the planner
+    // some discretion. The Colab form omits --num-blocks when BLOCKS=0.
     const auto mode = take(pending, prefix + "grid-mode");
     const auto grid = take(pending, prefix + "grid-dim");
     const auto blocks = take(pending, prefix + "num-blocks");
@@ -166,6 +170,8 @@ void parse_optimization(const Options& source, Options& pending, ExecutionConfig
                         const std::vector<Kernel>& kernels);
 
 ExecutionConfig parse_config(const Options& options, Operation operation) {
+    // Each parser removes only supported arguments from pending. Any remaining entry indicates
+    // an incompatible combination or misspelled flag. Report it before computation starts.
     ExecutionConfig config;
     auto pending = options;
     for (const auto& entry : options) {

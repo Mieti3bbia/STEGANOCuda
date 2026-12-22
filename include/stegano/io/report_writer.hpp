@@ -29,6 +29,10 @@ struct ExecutionReport {
 
 class ReportWriter {
 public:
+    // Self-contained interactive response. The backend owns the borrowed pointers and may update
+    // the records on its next invocation.
+    static std::string single_analysis(const domain::AnalysisResult& result, std::string_view source,
+                                       const execution::DeviceRun* device, const execution::CpuRun* cpu);
     static std::string batch(const execution::BatchPlan& plan, const std::vector<application::ImageJob>& jobs,
                              const application::BatchResult& result, const execution::Options& requested,
                              ReportFormat format);

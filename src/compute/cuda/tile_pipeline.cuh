@@ -5,20 +5,19 @@
 
 namespace stegano::compute::gpu::tiles {
 
-// M08B · Dopo i contatori di istogramma e RS riserviamo due contatori a 64 bit. Ognuno
-// rappresenta la prossima prenotazione di un kernel. Questo separa la coda dei pixel dalla coda
-// dei gruppi RS.
+// M08B reserves two 64-bit counters after the histogram and RS counts. Each holds the next claim
+// for one kernel, giving pixels and RS groups independent queues.
 constexpr auto header = sizeof(AnalysisCounters) + 2 * sizeof(Count);
 
 inline std::uint64_t scratch_bytes(const Launch& p) {
-    // La diagnosi richiede un contatore per blocco, un proprietario per tile e un flag di
-    // collisione. Il controllo riutilizza la prima regione.
+    // Diagnostics need one counter per block, one owner per tile and a collision flag. The
+    // control reuses the first region.
     return checked_sum(checked_product(p.blocks, sizeof(Count), "attempt counters"),
                        checked_product(p.mapping.tiles() + 1, sizeof(unsigned), "tile owners"), "trace");
 }
 
-// Il planner interroga CUDA sulle funzioni effettivamente impiegate da M08B. La diagnosi esegue
-// un kernel per volta e può riusare la stessa area ausiliaria per entrambi.
+// Query CUDA for the functions that M08B will launch. Diagnostics run one kernel at a time, so
+// both can reuse the same scratch space.
 inline std::uint64_t prepare(const ExecutionConfig& config, DeviceRun& run,
                              std::size_t width, std::size_t height, bool diagnostics) {
     run.memory = config.memory;
@@ -46,8 +45,8 @@ inline void launch(const Launch& p, scheduled::Queue queue, Pixel* pixels, Count
     check(cudaGetLastError(), name(p.kernel));
 }
 
-// Percorso cronometrato. Copiamo l'immagine una sola volta e lanciamo istogramma e RS in
-// sequenza. Nessuna tabella dei proprietari nel percorso misurato.
+// Timed path. Copy the image once, then launch the histogram and RS kernels in sequence. Keep
+// the ownership table out of this interval.
 inline AnalysisCounters execute(const domain::Image& image, const ExecutionConfig& config,
                                 DeviceRun& run, Workspace& workspace) try {
     const auto bytes = prepare(config, run, image.width(), image.height(), false);
@@ -60,7 +59,7 @@ inline AnalysisCounters execute(const domain::Image& image, const ExecutionConfi
     slot.events.mark(upload_begin);
     check(cudaMemcpy(pixels, image.pixels().data(), image.pixels().size(), cudaMemcpyHostToDevice), "upload tiles");
     slot.events.mark(upload_end);
-    // Azzeriamo contatori e code a ogni ripetizione, anche se la memoria è stata riutilizzata.
+    // Clear counters and queues on every repetition, even if the buffers are reused.
     check(cudaMemset(slot.device, 0, header), "reset tile counters");
     slot.events.mark(kernels_begin);
     for (const auto& p : run.launches) {
@@ -88,9 +87,9 @@ inline void download(T* dst, const T* src, std::size_t n) {
     check(cudaMemcpy(dst, src, n * sizeof(T), cudaMemcpyDeviceToHost), "download tile diagnostics");
 }
 
-// Controllo M08B senza letture dei pixel. Riusa la memoria dei tentativi
-// ormai copiata su host. Il cronometro include solo il lancio di controllo.
-// Il checksum 1 + ... + n si verifica fuori dall'intervallo, anche nel warmup.
+// The M08B control avoids pixel reads. Reuse the attempts buffer after copying the counts to the
+// host. Time only the control launch. Verify the checksum 1 + ... + n outside that interval,
+// including during warmup.
 inline void measure_control(const Launch& p, Count* ticket, Count* attempts, std::vector<Count>& calls,
                             Events& events, unsigned warmup, unsigned repeats, TileTrace& trace) {
     const auto n = p.mapping.tiles();
@@ -116,9 +115,9 @@ inline void measure_control(const Launch& p, Count* ticket, Count* attempts, std
     }
 }
 
-// Dopo l'ultima misura ripetiamo l'analisi registrando la proprietà delle tile. Con lo
-// scheduling dinamico blocchi diversi possono vincere le prenotazioni. La mappa descrive quindi
-// esclusivamente questa ripetizione, di cui controlliamo anche i risultati.
+// After the final measurement, repeat the analysis while recording tile owners. With dynamic
+// scheduling different blocks can win claims on each launch. This map describes only the
+// diagnostic repetition, whose results we also check.
 inline AnalysisCounters diagnose(const domain::Image& image, DeviceRun& run, unsigned warmup, unsigned repeats) {
     Slot slot;
     const auto scratch = std::max(scratch_bytes(run.launches[0]), scratch_bytes(run.launches[1]));
@@ -148,9 +147,8 @@ inline AnalysisCounters diagnose(const domain::Image& image, DeviceRun& run, uns
         download(&tickets, ticket, 1);
         download(ids.data(), owners, ids.size());
         download(calls.data(), attempts, calls.size());
-        // La collisione rileva le visite multiple. Uno zero residuo indica una tile saltata.
-        // Convertiamo infine gli ID salvati in GPU nella numerazione dei blocchi a partire da
-        // zero.
+        // A collision flags repeated visits. A remaining zero indicates a missed tile. Finally
+        // convert stored GPU IDs back to zero-based block numbers.
         if (collision) throw std::runtime_error("duplicate CUDA tile visit");
         for (auto& owner : ids) {
             if (!owner) throw std::runtime_error("missing CUDA tile visit");

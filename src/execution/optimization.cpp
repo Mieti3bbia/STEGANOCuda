@@ -147,9 +147,8 @@ void parse_resources(const KernelOptions& opts, Optimization& t) {
     }
 }
 
-// M08B · La stessa politica si applica ai due kernel di analyze.
-// Manteniamo fissi il trasferimento e l'aggregazione dell'istogramma
-// così il confronto riguarda la distribuzione delle tile tra i blocchi.
+// M08B applies one policy to both analyze kernels. Hold transfer settings and histogram
+// aggregation fixed to isolate the distribution of tiles among blocks.
 void parse_tile_schedule(Options& pending, ExecutionConfig& config, const std::vector<Kernel>& kernels) {
     const auto policy = pending.extract("--tile-schedule").mapped();
     TileSchedule schedule;
@@ -174,9 +173,9 @@ void parse_tile_schedule(Options& pending, ExecutionConfig& config, const std::v
         auto& t = config.tuning_for(k);
         if (!t.tile_width) throw std::invalid_argument("--tile-schedule requires --traversal tiled for both kernels");
         const auto& local = config.overrides_for(k);
-        // per-tile ricava il numero di blocchi dalle tile del singolo kernel. Con i blocchi
-        // persistenti scegliamo esplicitamente la griglia. Un blocco può quindi elaborare più
-        // tile o esaurire la coda prima di ricevere lavoro.
+        // per-tile derives the number of blocks from each kernel's tile count. Persistent
+        // policies require an explicit grid. One block can process several tiles or find the
+        // queue empty before receiving work.
         const auto mode = local.grid.value_or(config.defaults.grid.value_or(GridChoice{})).mode;
         if (mode != (schedule == TileSchedule::per_tile ? GridMode::automatic : GridMode::manual))
             throw std::invalid_argument("per-tile requires auto grid, persistent schedules require --num-blocks or --grid-dim");
@@ -204,15 +203,14 @@ void parse_optimization(const Options& source, Options& pending, ExecutionConfig
 }
 
 Bands partition(std::uint64_t height, const MemoryConfig& m, unsigned copy_engines) {
-    // La CPU suddivide l'immagine in fasce prima di scegliere i blocchi CUDA. Le righe
-    // rimangono intere, così i gruppi RS mantengono i propri vicini.
+    // The CPU partitions the image into bands before choosing CUDA blocks. Whole rows preserve
+    // all neighbors within each RS group.
     validate_memory(m);
     if (m.overlap && !copy_engines) throw InvalidLaunch("overlap requires device copy engines");
     if (m.streams > height) throw InvalidLaunch("each stream needs at least one complete row");
     if (m.chunk_rows) {
-        // Con --chunk-rows si imposta l'altezza massima. Per 11 righe e fasce da 4 si ottiene
-        // 4, 4, 3. Con due stream la terza fascia riusa uno slot dopo il completamento delle
-        // prime due.
+        // --chunk-rows sets a maximum height. For 11 rows and height 4 the bands contain 4, 4
+        // and 3 rows. With two streams the third band reuses a slot after the first two finish.
         const auto full = height / m.chunk_rows;
         const auto tail = height % m.chunk_rows;
         const auto count = full + (tail != 0);
@@ -220,8 +218,8 @@ Bands partition(std::uint64_t height, const MemoryConfig& m, unsigned copy_engin
         if (!full) return {1, height, 1, 0};
         return {count, m.chunk_rows, full, tail};
     }
-    // Senza limite esplicito distribuiamo uniformemente le righe, una fascia per stream. Le
-    // prime ricevono una riga extra quando la divisione ha resto.
+    // Without an explicit limit, divide rows evenly into one band per stream. Give the first
+    // bands one extra row each to cover the remainder.
     const auto small = height / m.streams;
     const auto extra = height % m.streams;
     if (!extra) return {m.streams, small, m.streams, 0};

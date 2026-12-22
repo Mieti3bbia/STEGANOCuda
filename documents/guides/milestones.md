@@ -317,7 +317,7 @@ Report host coverage tests separately from physical CUDA execution.
 | Check | Evidence |
 | --- | --- |
 | CLI, JSON and [Colab](colab_workflow.md#validate-m09-on-colab) | The same executable resolves defaults, overrides and incompatible combinations. Section 11a selects PGM or synthetic input. Section 12 accepts an extra JSON campaign and CLI overrides. |
-| Repeatability | [Replay](../../benchmarks/README.md#ripetere-un-benchmark-m09) checks requests, budgets and available raster identities. A new measurement series links to the original report. |
+| Repeatability | [Replay](../../benchmarks/README.md#replay-a-benchmark-m09) checks requests, budgets and available raster identities. A new measurement series links to the original report. |
 | Regression matrix | `cli.integration` exercises the public CLI. [Section 10](colab_workflow.md#colab-acceptance) checks all CPU and selected CUDA test identities. A single GPU leaves `cuda.multi_gpu` skipped. |
 | Evidence for the paper | Section 13 checks the ZIP, reports exclusions and missing metrics, and saves build inputs, environment, commands, configurations, samples and charts. Keep external data separately. |
 

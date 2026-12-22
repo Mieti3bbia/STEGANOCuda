@@ -1,156 +1,109 @@
-# SteganoCUDA · Confrontare più configurazioni
+# SteganoCUDA · Compare configurations
 
-Usa `benchmark` per rispondere a una domanda per volta. Per esempio, quanto cambia
-il tempo di analisi passando da 128 a 256 thread per blocco, a parità di griglia?
-Il programma conserva sia la richiesta sia il lancio che la GPU può eseguire.
+Use `benchmark` to answer one question at a time. For example, how does analysis time change when a block grows from 128 to 256 threads with a fixed grid? The program records both the request and the launch the GPU can execute.
 
-## Prima prova
+## Quick start
 
-Compila in [Release](../README.md#1-prima-prova) con Python 3.9 o successivo
-disponibile durante la configurazione di CMake. È sufficiente la libreria
-standard. L'eseguibile richiama gli script in questa cartella usando i percorsi
-rilevati da CMake. Se sposti il progetto, riconfigura la build.
+Build in [Release](../README.md#1-quick-start) with Python 3.9 or later available during CMake configuration.
+The benchmark driver needs only the Python standard library. The executable calls the scripts in this directory using paths detected by CMake. Reconfigure after moving the project.
 
-Dalla radice del progetto usa una cartella di destinazione nuova.
+Run from the repository root and choose a new output directory.
 
 ```sh
-./build/cpu/steganocuda benchmark --config benchmarks/configs/smoke.json --output results/benchmarks/prima-prova
+./build/cpu/steganocuda benchmark --config benchmarks/configs/smoke.json --output results/benchmarks/first-run
 ```
 
-Per CUDA usa l'eseguibile della build CUDA. Su Colab la sezione **12** del
-[notebook](../notebooks/SteganoCUDA_Colab.ipynb) sceglie la build dopo i test.
+Use the CUDA executable to include GPU cases. In Colab, [section 12](../notebooks/SteganoCUDA_Colab.ipynb) chooses the build after the tests.
 
-| Configurazione | Cosa osservare |
+| Configuration | What it measures |
 | --- | --- |
-| [smoke.json](configs/smoke.json) | 6 richieste su matrici 37 × 11. Su CPU sono misurabili due riferimenti. Su T4 si attendono cinque misure e un duplicato. |
-| [comparison.json](configs/comparison.json) | 72 richieste M07B. Confronta quattro backend su 9 dimensioni e 2 distribuzioni. |
-| [scheduling.json](configs/scheduling.json) | 36 richieste M08B. Confronta quattro strategie di assegnazione delle tile su una GPU. |
-| [scaling.json](configs/scaling.json) | 45 richieste CUDA. Varia dimensioni, distribuzioni, griglie, blocchi, tile, memoria, stream e assegnazione dei batch. Su una GPU i casi che ne richiedono due restano `unavailable`. |
-| [cpu-threaded.json](configs/cpu-threaded.json) | 16 configurazioni CPU. Misura una matrice 1025 × 513 e un batch di sette matrici 257 × 129 con uno e due worker. |
+| [smoke.json](configs/smoke.json) | Six requests on 37 × 11 matrices. Two CPU reference cases are available in CPU mode. Expect five measured cases and one duplicate on a T4. |
+| [comparison.json](configs/comparison.json) | 72 M07B requests across four backends, nine sizes and two distributions. |
+| [scheduling.json](configs/scheduling.json) | 36 M08B requests across four tile assignment strategies on one GPU. |
+| [scaling.json](configs/scaling.json) | 45 CUDA requests varying sizes, distributions, grids, blocks, tiles, memory, streams and batch assignments. Two-device cases are `unavailable` on one GPU. |
+| [cpu-threaded.json](configs/cpu-threaded.json) | 16 CPU configurations with one or two workers on one 1025 × 513 matrix and a batch of seven 257 × 129 matrices. |
 
-La prima prova controlla il funzionamento. Per il paper usa carichi rappresentativi,
-un'unica versione e lo stesso host. Ricontrolla le differenze tra i lanci
-effettivi prima di attribuire un effetto a un singolo parametro.
+Use the smoke test to check the workflow. For the paper, keep the host and code revision fixed and choose representative inputs. Inspect the effective launches before attributing a change to any one parameter.
 
-## Scheduling GPU (M08B)
+## GPU scheduling (M08B)
 
-La [sezione 12c di Colab](../documents/guides/colab_workflow.md#validate-m08b-on-colab)
-e il seguente comando eseguono lo stesso studio.
+[Colab section 12c](../documents/guides/colab_workflow.md#validate-m08b-on-colab) and the command below run the same study.
 
 ```sh
-./build/cuda/steganocuda benchmark --config benchmarks/configs/scheduling.json --output build/prova-m08b
+./build/cuda/steganocuda benchmark --config benchmarks/configs/scheduling.json --output build/run-m08b
 ```
 
-Il file [scheduling.json](configs/scheduling.json) fissa l'immagine a 2049 × 1027
-e il blocco a 32 × 8 thread. Il campo `scheduling.tiles` elenca coppie di
-dimensioni, `chunks` il numero di tile per richiesta dinamica e `blocks`
-il numero di blocchi persistenti. La configurazione varia un parametro
-alla volta all'interno di ciascun confronto.
+[scheduling.json](configs/scheduling.json) fixes the image at 2049 × 1027 and the thread block at 32 × 8.
+`scheduling.tiles` lists dimension pairs, `chunks` lists tiles per dynamic claim and `blocks` sets the persistent block count. Hold other factors fixed within each comparison.
 
-| Fattore | Valori |
+| Factor | Values |
 | --- | --- |
-| Immagine | `constant` con valore 0, `uniform` e `mixed` con seme 42 |
-| Tile | 64 × 16 oppure 128 × 32 elementi. Un elemento è un pixel per l'istogramma, un gruppo di quattro pixel per RS. |
-| Politica | `per-tile`, `contiguous`, `cyclic`, `dynamic` con K = 1, 4, 16 |
-| Risorse | Una GPU, 80 blocchi persistenti oppure uno per tile. Un solo stream, riuso dei buffer, istogramma condiviso e riduzione shuffle. |
-| Misure | 3 riscaldamenti e 30 ripetizioni per caso. Il driver ruota l'ordine delle sei varianti fra i gruppi. |
+| Image | `constant` at intensity 0, `uniform` and `mixed` with seed 42 |
+| Tile | 64 × 16 or 128 × 32 elements. An element is a pixel for the histogram and a four-pixel group for RS. |
+| Policy | `per-tile`, `contiguous`, `cyclic`, `dynamic` with K = 1, 4, 16 |
+| Resources | One GPU, 80 persistent blocks or one block per tile, one stream, buffer reuse, shared histogram and shuffle reduction. |
+| Measurements | Three warm-ups and 30 repetitions per case. The driver rotates the six variants between groups. |
 
-**Come leggere una riga di `scheduling.csv`.** Seleziona `policy=dynamic`
-e fissa dimensioni delle tile e distribuzione. Confronta le tre righe al
-variare di `chunk`. Per studiare la dimensione delle tile fissa invece K.
+In `scheduling.csv`, select `policy=dynamic` and fix tile size and distribution. Compare the three `chunk` rows. To study tile size, hold K fixed.
 
-- `speedup_vs_contiguous` e `speedup_vs_cyclic` dividono la mediana statica
-  per la mediana dinamica del tempo in memoria, inclusi i trasferimenti.
-  La stessa GPU esegue entrambe le versioni. Il campo `speedup` di
-  `cases.csv` conserva il confronto CPU seriale / GPU.
-- `wall_delta_vs_…_ms` sottrae il tempo statico dal dinamico. Un valore
-  positivo indica un rallentamento. `histogram_ms_median` e `rs_ms_median`
-  aiutano a localizzarlo. Controlla la dispersione con Q1, Q3 e IQR.
-- `blocks.csv` conserva anche i blocchi inattivi. Per risalire al blocco
-  che ha ricevuto la tile *i*, leggi `owners[i]` in
-  `cases[].measurement.effective.assignment_traces[]` del file `report.json`.
-  La traccia descrive un solo lancio diagnostico per kernel.
-- `controls.csv` contiene le durate dei kernel di controllo senza letture
-  dei pixel. Le colonne `*_control_delta_vs_*_ms` stimano la differenza
-  nel costo di assegnazione. Evita di sottrarre questa stima dai tempi reali.
-- `samples.csv` contiene 1.080 misure e `kernels.csv` i piani effettivi.
-  Ogni coppia distribuzione e dimensione produce tre SVG per tempo,
-  speedup e lavoro per blocco. Per griglie personalizzate oltre 512 blocchi
-  persistenti usa il CSV completo per il grafico del lavoro.
+- `speedup_vs_contiguous` and `speedup_vs_cyclic` divide the static median by the dynamic median on the same GPU, including transfers. `speedup` in `cases.csv` retains the serial CPU to GPU ratio.
+- `wall_delta_vs_…_ms` subtracts static time from dynamic time. Positive values indicate a slowdown. Check `histogram_ms_median` and `rs_ms_median` to locate it, then Q1, Q3 and IQR for dispersion.
+- `blocks.csv` includes idle blocks. Find the owner of tile *i* in `owners[i]` under `cases[].measurement.effective.assignment_traces[]` in `report.json`. Each trace describes one diagnostic launch per kernel.
+- `controls.csv` holds durations of control kernels without pixel reads. The `*_control_delta_vs_*_ms` columns estimate differences in assignment cost. Keep those estimates separate from production timings.
+- `samples.csv` contains 1,080 measurements and `kernels.csv` lists the effective plans. Each distribution and tile size yields three SVGs for time, speedup and work per block. For custom grids above 512 persistent blocks, plot workload from the full CSV.
 
-La conferma dello studio è `scheduling.status = passed` nel report. Se una
-baseline manca, il rapporto corrispondente resta vuoto. La configurazione
-richiede CUDA. Con la sola CPU i casi sono `unavailable`. Per provare un
-solo caso consulta [le opzioni CLI](../documents/guides/execution_configuration.md#m08b-gpu-tile-scheduling).
+Look for `scheduling.status = passed` in the report. An absent baseline leaves its ratio blank.
+This study requires CUDA. CPU builds report the cases as `unavailable`.
+See the [CLI options](../documents/guides/execution_configuration.md#m08b-gpu-tile-scheduling) to try one case.
 
-## Confronto M07B
+## M07B comparison
 
-Per il confronto completo basta una GPU. Compila in Release e usa la stessa
-build CUDA per tutti i backend.
+One GPU suffices for the full comparison. Use the same Release CUDA build for all backends.
 
 ```sh
-./build/cuda/steganocuda benchmark --config benchmarks/configs/comparison.json --output build/prova-m07b
+./build/cuda/steganocuda benchmark --config benchmarks/configs/comparison.json --output build/run-m07b
 ```
 
-Su Colab scegli `MODE = "cuda"` nella sezione 01 e lascia attivo
-`RUN_COMPARISON` nella **12b**. Con l'eseguibile CPU ottieni 36 casi CPU e
-36 richieste CUDA `unavailable`. Le curve GPU restano assenti.
+In Colab set `MODE = "cuda"` in section 01 and enable `RUN_COMPARISON` in **12b**.
+The CPU build runs 36 CPU cases and marks 36 CUDA requests `unavailable`. It omits GPU curves.
 
-### Come leggere il confronto
+### Read the comparison
 
-1. Controlla `comparison.status` in `report.json`. Il valore `passed` indica
-   che i quattro backend hanno completato il confronto. `cpu_only` identifica
-   la prova CPU e `incomplete` indica una copertura parziale. Un vantaggio
-   della GPU non è necessario per superare la verifica.
-2. In `comparison.csv` ogni riga identifica una distribuzione, un lato e un
-   `raster_id`. Le colonne con suffisso `_id` rimandano ai casi e ai campioni
-   tramite `run_id` e `id`. I tempi sono espressi in ms. Le curve dei tempi
-   mostrano mediana e intervallo Q1–Q3. Entrambi gli assi sono logaritmici.
-3. In `break-even.csv` leggi i passaggi in `transitions`. `gain` indica il
-   passaggio da un rapporto ≤ 1 a uno > 1 e `loss` quello inverso.
-   Gli estremi sono lati in pixel di due quadrati consecutivi. `ties` elenca
-   le parità osservate. Se mancano misure, nessun intervallo attraversa il vuoto.
+1. Inspect `comparison.status` in `report.json`. A value of `passed` confirms that all four backends completed the comparison. `cpu_only` denotes a CPU run and `incomplete` indicates partial coverage. Either processor can win a valid comparison.
+2. Each `comparison.csv` row identifies a distribution, side length and `raster_id`. Columns ending in `_id` refer to cases and samples through `run_id` and `id`. Times are in milliseconds. Timing curves show medians and Q1–Q3 on logarithmic axes.
+3. In `break-even.csv`, read `transitions`. A `gain` crosses from ≤ 1× to > 1× and a `loss` crosses back. Endpoints are consecutive tested side lengths in pixels. `ties` lists observed equalities. Missing points break the curve.
 
-| Rapporto | Numeratore / denominatore, entrambi mediani |
+| Ratio | Numerator / denominator, both medians |
 | --- | --- |
-| `threaded_vs_serial`, `naive_vs_serial`, `optimized_vs_serial` | CPU seriale misurata nella stessa serie / variante |
-| `naive_vs_threaded`, `optimized_vs_threaded` | CPU a più worker / variante CUDA |
-| `optimization_speedup` | CUDA naive / CUDA ottimizzata, dall'input in RAM al risultato sull'host |
-| `kernel_optimization_speedup` | CUDA naive / CUDA ottimizzata, soli kernel |
+| `threaded_vs_serial`, `naive_vs_serial`, `optimized_vs_serial` | Serial CPU measured in the same series / variant |
+| `naive_vs_threaded`, `optimized_vs_threaded` | Threaded CPU / CUDA variant |
+| `optimization_speedup` | Naive CUDA / optimized CUDA, from host input to host result |
+| `kernel_optimization_speedup` | Naive CUDA / optimized CUDA, kernels only |
 
-Un valore superiore a 1 favorisce il denominatore. Il caso `serial` traccia
-una curva indipendente. Per i rapporti rispetto alla CPU seriale usa la
-colonna `*_paired_cpu_ms` della variante scelta. Le curve per fase separano
-allocazione, copia verso la GPU (H2D), kernel, copia di ritorno (D2H) e tempo
-complessivo. I tempi possono sovrapporsi e le mediane non sono additive.
+A value above one favors the denominator. The `serial` case supplies an independent curve.
+For speedups over serial CPU, use the variant's `*_paired_cpu_ms` column.
+Phase plots separate allocation, host-to-device (H2D) copies, kernels, device-to-host (D2H) copies and overall time.
+Intervals may overlap and medians are not additive.
 
-Il campo `first_faster_side` riporta il primo lato misurato con vantaggio.
-`sustained_from_side` richiede che il vantaggio prosegua fino all'ultimo
-lato per almeno due misure di dimensione diversa. Entrambi restano vuoti
-se la curva è incompleta. `always_faster` e `no_win` indicano che manca un
-passaggio osservabile. Con `multiple_crossings` esamina tutte le inversioni.
-Ripeti la prova vicino agli estremi prima di proporre una soglia nel paper.
+`first_faster_side` gives the first measured side with a win.
+`sustained_from_side` requires a win through the last side across at least two distinct sizes.
+Both fields stay blank for incomplete curves. `always_faster` and `no_win` indicate no observed crossing.
+With `multiple_crossings`, inspect every reversal. Repeat near the endpoints before proposing a threshold in the paper.
 
-### Modificare la prova
+### Refine the experiment
 
-Per affinare la risoluzione, copia [comparison.json](configs/comparison.json)
-e modifica `comparison.sides`, per esempio in `[128, 160, 192, 224, 256]`.
-Usa almeno due lati positivi, distinti e crescenti. Ogni lato genera una
-sola immagine quadrata per distribuzione. Puoi scegliere `uniform`, `binary`,
-`skewed`, `gradient`, `checkerboard` e `constant`. Solo le prime tre usano
-`comparison.seed`. I quattro casi fissano i parametri di ciascun backend
-per tutte le dimensioni. Il driver ruota l'ordine dei backend tra gli input.
+Copy [comparison.json](configs/comparison.json) and change `comparison.sides`, for example to `[128, 160, 192, 224, 256]`.
+Choose at least two distinct, increasing positive sides. Each side generates one square image per distribution.
+Options are `uniform`, `binary`, `skewed`, `gradient`, `checkerboard` and `constant`. The first three use `comparison.seed`.
+The four cases hold each backend's parameters fixed across sizes. The driver rotates backend order across inputs.
 
-In questa modalità dedicata ad `analyze` puoi variare da CLI i limiti,
-`--warmup` e `--repetitions`. Per studiare varie politiche di lancio usa
-il normale `sweep` del [benchmark esteso](configs/scaling.json). Conserva
-gli ID della prova e la configurazione originale come descritto nel
-[protocollo](../documents/guides/experiments.md#m07b-crossover-study).
+In this dedicated `analyze` mode, the CLI can override limits, `--warmup` and `--repetitions`.
+Use the regular `sweep` in [scaling.json](configs/scaling.json) to study launch policies.
+Keep the run IDs and original configuration as described in the [protocol](../documents/guides/experiments.md#m07b-crossover-study).
 
-## Costruire un esperimento
+## Design an experiment
 
-Salva ad esempio questo file come `benchmarks/configs/threads.json`.
-Mantiene fissi la matrice, il seme, i 128 blocchi e il backend.
+Save this example as `benchmarks/configs/threads.json`. It fixes the matrix, seed, 128 blocks and backend.
 
 ```json
 {
@@ -171,106 +124,76 @@ Mantiene fissi la matrice, il seme, i 128 blocchi e il backend.
 }
 ```
 
-Su una GPU con warp da 32 thread il quarto caso equivale al primo.
-Per confrontare blocchi di forma diversa a pari numero di thread, usa
-`"geometry": "2d"`, una griglia fissa come `"grid-dim": "16,16"` e
-`"sweep": {"block-dim": ["16,16", "32,8"]}`. Entrambi i casi restano distinti.
+On a GPU with 32-thread warps, the fourth case matches the first.
+To compare different block shapes with the same thread count, choose `"geometry": "2d"`, a fixed grid such as `"grid-dim": "16,16"` and `"sweep": {"block-dim": ["16,16", "32,8"]}`. Both shapes remain distinct.
 
-### Regole del file
+### Configuration rules
 
-- `schema` e un array `cases` non vuoto sono obbligatori. Ogni caso ha un
-  `id` univoco di 1–60 lettere ASCII, cifre, trattini o underscore.
-  `options` contiene valori fissi. Senza `sweep` si ottiene un caso esplicito.
-- I parametri usano i nomi della [CLI](../documents/guides/execution_configuration.md)
-  senza `--`. I valori sono stringhe o numeri. I percorsi sono relativi alla
-  directory di esecuzione. Le voci di `input-list` sono relative alla lista.
-- `sweep` contiene array di alternative. Il prodotto cartesiano varia per
-  primo l'ultimo asse. Nello stesso ambito, `block-dim`, `threads-per-block`
-  e `warps-per-block` formano un unico asse. Lo stesso vale per `grid-dim`,
-  `num-blocks` e `grid-limit`. Una coppia di alias fissi in conflitto o una
-  chiave JSON ripetuta rende il file non valido.
-- La priorità cresce da valori predefiniti a `defaults`, `options`, `sweep`
-  e argomenti CLI. Un nuovo blocco o una nuova griglia sostituisce la scelta
-  intera, anche per gli ambiti subordinati. Il kernel `merge` ha dimensioni
-  indipendenti. Per cambiare la durata di ogni serie aggiungi per esempio
-  `--warmup 3 --repetitions 20`. I limiti sulla CLI prevalgono su `limits`.
-- `repeat` nel caso ripete intenzionalmente **l'intera serie**. L'ID
-  `threads.2.1` identifica la seconda combinazione e la prima serie.
-  Ogni serie comprende da 1 a 100 riscaldamenti esclusi dai dati e da 10 a
-  1000 ripetizioni misurate. I valori iniziali sono 1 e 10.
-- `algorithm` seleziona `analyze` (predefinito), `generate`, `verify` o
-  `batch`. Il backend iniziale è `cpu`. Per `generate` usa `input`, `rate`
-  e `seed`. La prova resta in memoria. Per `verify` usa `cover`, `input`
-  e `manifest`. Per `batch` usa `input-dir`, `input-list` o matrici
-  sintetiche con `matrix-count`. Il comando gestisce tutti i file in uscita.
+- Supply `schema` and a nonempty `cases` array. Each case needs a unique `id` of 1–60 ASCII letters, digits, hyphens or underscores. `options` holds fixed values. Without `sweep` a case represents one explicit configuration.
+- Use [CLI option names](../documents/guides/execution_configuration.md) without `--`. Values are strings or numbers. Paths are relative to the working directory. Entries in `input-list` are relative to the list.
+- `sweep` contains arrays of alternatives. The last axis varies fastest in the Cartesian product. Within a scope, `block-dim`, `threads-per-block` and `warps-per-block` share one axis. Likewise `grid-dim`, `num-blocks` and `grid-limit`. Conflicting fixed aliases or repeated JSON keys invalidate the file.
+- Precedence increases from application defaults through `defaults`, `options`, `sweep` and CLI arguments. A new block or grid replaces the entire selection, including subordinate scopes. The `merge` kernel has independent dimensions. Use `--warmup 3 --repetitions 20` to change series length. CLI limits override `limits`.
+- A case's `repeat` intentionally repeats **the entire series**. ID `threads.2.1` denotes combination two, series one. Each series excludes 1–100 warm-ups and measures 10–1,000 repetitions. Defaults are one and ten.
+- `algorithm` selects `analyze` (default), `generate`, `verify` or `batch`. The default backend is `cpu`. For `generate` use `input`, `rate` and `seed`. The trial stays in memory. For `verify` use `cover`, `input` and `manifest`. For `batch` use `input-dir`, `input-list` or synthetic matrices with `matrix-count`. The driver manages the outputs.
 
-### Dal file alle misure
+### From configuration to samples
 
 ```mermaid
 sequenceDiagram
-    participant U as Terminale o Colab
-    participant C as CLI C++
-    participant D as Driver Python
-    participant R as CPU seriale
-    participant G as Backend CUDA
+    participant U as Terminal or Colab
+    participant C as C++ CLI
+    participant D as Python driver
+    participant R as Serial CPU
+    participant G as CUDA backend
     U->>C: steganocuda benchmark
-    alt Nuova prova
-        C->>D: --config FILE e opzioni
-        D->>D: Espandi i casi e applica le priorità
-    else Replica di una prova
+    alt New run
+        C->>D: --config FILE and options
+        D->>D: Expand cases and apply precedence
+    else Replay
         C->>D: --replay DIR/report.json
-        D->>D: Verifica config.json e ricostruisci le richieste
+        D->>D: Check config.json and reconstruct requests
     end
-    D->>C: Risolvi richiesta con input e limiti reali
-    C-->>D: Piano per dispositivo e kernel
-    alt Piano già misurato
-        D->>D: Conserva richiesta e duplicate_of
-    else Nuovo piano CUDA
-        D->>C: Ricontrolla il piano e avvia la serie
-        loop Riscaldamento e ripetizioni
-            C->>R: Riferimento sullo stesso input
-            C->>G: Esecuzione fino al risultato host
-            C->>C: Confronta fuori dai tempi misurati
+    D->>C: Resolve request with actual inputs and limits
+    C-->>D: Device and kernel plans
+    alt Plan already measured
+        D->>D: Record request and duplicate_of
+    else New CUDA plan
+        D->>C: Recheck plan and start series
+        loop Warm-ups and repetitions
+            C->>R: Reference on the same input
+            C->>G: Compute through host result
+            C->>C: Compare outside timing intervals
         end
-        C-->>D: Campioni verificati o motivo dello scarto
+        C-->>D: Verified samples or reason for exclusion
     end
-    D-->>U: Nuova cartella con configurazione, risultati, CSV e grafici
+    D-->>U: New directory with config, results, CSV and plots
 ```
 
-Il diagramma segue un caso CUDA. La replica ricalcola il piano sulla GPU
-disponibile e controlla l'identità dei dati. Il [runner](../src/application/benchmark_runner.hpp)
-alterna CPU e GPU per le coppie successive. [sweep.py](sweep.py) espande il
-file. [benchmark_point.cpp](../src/cli/benchmark_point.cpp) richiama il parser
-ordinario e il pianificatore CUDA. [run.py](run.py) riconosce le equivalenze
-all'interno della stessa esecuzione usando carico, metodo, hardware, piano
-effettivo, politica temporale e numero di serie. [report.py](report.py)
-esporta i dati. Il tempo impiegato da Python è esterno alle misure.
+This diagram follows one CUDA case. Replay resolves the plan again on the available hardware and checks data identity.
+The [runner](../src/application/benchmark_runner.hpp) alternates CPU and GPU order across pairs.
+[sweep.py](sweep.py) expands the configuration. [benchmark_point.cpp](../src/cli/benchmark_point.cpp) calls the normal parser and CUDA planner.
+[run.py](run.py) detects equivalent cases within a run using workload, method, hardware, effective plan, timing policy and series number.
+[report.py](report.py) exports results. Python execution is outside the timing intervals.
 
-## CPU multithread
+## Threaded CPU
 
 ```sh
 ./build/cpu/steganocuda benchmark --config benchmarks/configs/cpu-threaded.json --output build/m08a
 ```
 
-Nei grafici confronta prima le righe con lo stesso `p` e lo stesso `chunk`.
-Se `dynamic` riduce lo squilibrio ma aumenta il tempo, verifica il costo
-delle richieste alla coda variando solo la dimensione dei chunk. Nei CSV
-i tempi sono in millisecondi. Usa le mediane delle serie della stessa riga.
+Compare rows at the same `p` and `chunk` first. If `dynamic` reduces imbalance but increases time, vary only chunk size to investigate queue overhead. CSV times are in milliseconds. Use medians from the same row.
 
-| Grandezza | Rapporto | Domanda |
+| Field | Formula | Question |
 | --- | --- | --- |
-| `speedup` | `cpu_ms / wall_ms` | Quanto guadagno rispetto al codice seriale? |
-| `strong_scaling_speedup` | `one_worker_ms / wall_ms` | Quanto guadagno passando da un worker a p worker? |
-| `parallel_efficiency` | `strong_scaling_speedup / cpu_threads` | Quale frazione dello scaling lineare osservo? |
+| `speedup` | `cpu_ms / wall_ms` | How much faster is this than the serial implementation? |
+| `strong_scaling_speedup` | `one_worker_ms / wall_ms` | How much faster are p workers than one? |
+| `parallel_efficiency` | `strong_scaling_speedup / cpu_threads` | What fraction of linear speedup was observed? |
 
-Il tempo include avvio, assegnazione, attesa e aggregazione. Il riferimento a
-un worker usa la stessa configurazione e gli stessi dati. Per p = 1 riusa
-la misura stessa. La distribuzione effettiva compare in `samples.csv` nei
-campi `cpu_stages` per immagini singole e `workers` per batch.
+Timing includes startup, assignment, waiting and aggregation.
+The one-worker reference keeps all other settings and data fixed. For p = 1 the same measurement is reused.
+See `cpu_stages` in `samples.csv` for single-image assignments or `workers` for batches.
 
-Per confrontare **dimensioni diverse nello stesso batch**, salva un file JSON
-con questa struttura. Usa `input-dir` con una tua cartella di PGM oppure
-`input-list` con un percorso per riga per fissare l'ordine dei file.
+To compare **different image sizes in one batch**, use a JSON file like this. Choose `input-dir` for a PGM folder or `input-list` with one path per line to fix the order.
 
 ```json
 {
@@ -280,80 +203,68 @@ con questa struttura. Usa `input-dir` con una tua cartella di PGM oppure
 }
 ```
 
-## Leggere i risultati
+## Read the results
 
-| File | Contenuto |
+| File | Contents |
 | --- | --- |
-| `config.json` | Copia esatta della configurazione fornita, da conservare accanto al report per il replay |
-| `report.json` | Schema `steganocuda.benchmark-report.v1`, sorgenti, compilazione, host, limiti, configurazione, richieste e loro provenienza, piani, risultati, conteggi e grafici |
-| `cases.csv` | Una riga per richiesta visitata, stato, motivo, riferimento al duplicato, tempi mediani e quartili in ms, immagini/s, pixel/s, speedup ed efficienza |
-| `samples.csv` | Un record per ripetizione verificata, con tempi host, allocazione, trasferimenti H2D e D2H, kernel e dettagli dei worker per batch |
-| `kernels.csv` | Lanci dell'ultima ripetizione, gruppi di immagini, dimensioni effettive, lavoro e occupazione teorica. `instances` conta le bande uguali quando presenti. |
-| `*.svg` | Grafici distinti per operazione e tempo misurato. Il segmento indica Q1–Q3. La linea a 1× indica parità. Sono inclusi solo i rapporti verificati. |
+| `config.json` | Exact copy of the input configuration. Keep it beside the report for replay. |
+| `report.json` | Schema `steganocuda.benchmark-report.v1`, source, build, host, limits, configuration, requests and provenance, plans, results, counts and plots. |
+| `cases.csv` | One row per visited request with status, reason, duplicate reference, medians and quartiles in ms, images/s, pixels/s, speedup and efficiency. |
+| `samples.csv` | One row per verified repetition with host time, allocation, H2D and D2H transfers, kernels and batch worker details. |
+| `kernels.csv` | Final repetition launches, image groups, effective dimensions, work and theoretical occupancy. `instances` counts identical bands when present. |
+| `*.svg` | Separate plots by operation and timing scope. Lines span Q1–Q3. The 1× line marks parity. Only verified ratios appear. |
 
-Collega le tabelle con `run_id` e `id`. I valori mancanti sono celle vuote
-nei CSV e `null` o campi non applicabili nel JSON. In uno snapshot Colab
-il notebook passa `--source-sha256` e `--source-dirty true|false` dopo la
-verifica dello ZIP. In un checkout il driver registra il commit e lo stato Git.
+Join tables using `run_id` and `id`. Missing values appear as blank CSV cells and JSON `null` or inapplicable fields.
+For a Colab snapshot, the notebook passes `--source-sha256` and `--source-dirty true|false` after verifying the ZIP.
+For a checkout, the driver records the Git revision and working tree state.
 
-**Tempo e rapporti.** `compute_wall` parte dai dati residenti sull'host e
-comprende copie e interpretazione. `pipeline_wall` per i batch include lettura
-o generazione, avvio e attesa dei worker e serializzazione JSON in memoria.
-I controlli numerici sono esterni. `setup_ms` e `preparation_ms` descrivono
-il lavoro iniziale. I tempi CUDA sommati su stream o worker possono
-sovrapporsi. Per i rapporti usa le mediane di `wall_ms` e `cpu_ms`.
+**Timing.** `compute_wall` starts from host-resident data and includes copies and interpretation.
+For batches, `pipeline_wall` includes reading or generation, worker startup and waiting, and JSON serialization in memory.
+Numerical comparisons take place outside the timed interval. `setup_ms` and `preparation_ms` describe initial work.
+CUDA phases summed over streams or workers can overlap. Use medians of `wall_ms` and `cpu_ms` for speedup.
 
-- `speedup` = mediana CPU seriale / mediana della variante per la stessa operazione.
-- Per CUDA, `strong_scaling_speedup` = mediana su una GPU / mediana su p GPU a lavoro
-  fisso. `parallel_efficiency` = questo rapporto / p. Il [runner batch](../src/application/batch_benchmark.cpp)
-  richiede almeno due GPU fisiche attive con impostazioni equivalenti e
-  misura il riferimento sul primo dispositivo. Le efficienze dei thread
-  in `kernels.csv` descrivono la distribuzione logica del lavoro.
+- `speedup` divides the serial CPU median by the variant median for the same operation.
+- For CUDA, `strong_scaling_speedup` divides the one-GPU median by the p-GPU median at fixed work. `parallel_efficiency` divides this ratio by p. The [batch runner](../src/application/batch_benchmark.cpp) requires at least two active physical GPUs with equivalent settings and measures the reference on the first device. The thread efficiencies in `kernels.csv` describe logical work distribution.
 
-### Ripetere un benchmark (M09)
+### Replay a benchmark (M09)
 
-Ogni cartella generata da M09 conserva il file originale `config.json` e
-un `report.json` con le opzioni da riga di comando, la loro provenienza e
-i limiti effettivi. Per provare dalla radice con una build CPU puoi eseguire
+Each M09 output directory contains the original `config.json` and a `report.json` with the CLI options, their origins and effective limits.
+Try this example from the repository root with a CPU build.
 
 ```sh
-./build/cpu/steganocuda benchmark --config benchmarks/configs/cpu-threaded.json --max-cases 4 --repetitions 20 --output build/prima
-./build/cpu/steganocuda benchmark --replay build/prima/report.json --output build/replica
+./build/cpu/steganocuda benchmark --config benchmarks/configs/cpu-threaded.json --max-cases 4 --repetitions 20 --output build/first
+./build/cpu/steganocuda benchmark --replay build/first/report.json --output build/replay
 ```
 
-Ottieni due serie indipendenti di 80 campioni. In entrambe, i 12 casi oltre il
-limite figurano in `omitted`. Cambiano l'ID e i tempi. `replay_of` collega il
-nuovo report all'ID e allo SHA-256 del precedente. Per variare i parametri
-usa `--config`. Con `--replay` puoi indicare solo una nuova destinazione e la
-provenienza dei **sorgenti attuali** tramite `--source-sha256` e `--source-dirty`.
+This produces two independent series of 80 samples. Both list the 12 cases beyond the limit in `omitted`.
+Run IDs and timings differ. `replay_of` records the prior run ID and report SHA-256.
+Use `--config` to change parameters. With `--replay` you can set only a fresh destination and **current source** provenance via `--source-sha256` and `--source-dirty`.
 
-Conserva i due JSON insieme. Il driver controlla i byte della configurazione,
-ricostruisce le richieste e interroga di nuovo l'hardware. Il replay riparte
-dal primo caso, anche se il primo tentativo era terminato per scadenza del
-tempo. Per input esterni ripristina i file sotto i percorsi originali.
-Un raster cambiato rispetto a una misura valida genera `mismatch` e il caso
-resta fuori dai grafici. Gli archivi precedenti a M09 richiedono anche il
-file di configurazione originale con lo stesso SHA-256.
+Keep both JSON files together. The driver checks configuration bytes, rebuilds requests and queries the hardware again.
+Replay starts at the first case, even after a timeout. Restore external inputs at their original paths.
+If a raster differs from a prior valid measurement, the case receives `mismatch` and stays out of the plots.
+Pre-M09 archives also need the original configuration with the matching SHA-256.
 
-### Limiti ed esiti
+### Limits and outcomes
 
-Per impostazione predefinita il driver visita al massimo 64 richieste
-(duplicati inclusi, massimo configurabile 10 000), concede 120 secondi
-alla serie di processi e stima fino a 512 MiB di dati contemporanei per
-caso. Il file è limitato a 1 MiB e il batch a 4096 immagini. Il prodotto
-viene controllato su 64 bit prima di iniziare. Il limite di tempo può
-interrompere un punto in corso. L'esportazione finale è esterna al limite.
-`max-bytes` considera raster, risultati, buffer, staging e memoria dei kernel.
-È una stima del carico, con esclusione del contesto CUDA, dell'interprete e
-della memoria di sistema. Controlla `omitted` per la coda non visitata.
+By default the driver visits up to 64 requests including duplicates (configurable up to 10,000), allows 120 seconds for the processes and estimates up to 512 MiB of concurrent data per case.
+The configuration is limited to 1 MiB and batches to 4,096 images. The product is checked in 64 bits before starting.
+A timeout can interrupt an active point. Final export falls outside the time budget.
+`max-bytes` estimates rasters, results, buffers, staging and kernel memory. It excludes the CUDA context, interpreter and system memory.
+Inspect `omitted` for unvisited requests.
 
-`passed` indica una misura valida, `duplicate` un alias, `unavailable`
-una risorsa assente, `unsupported` una combinazione non supportata,
-`skipped` un limite raggiunto, `failed` un
-errore di esecuzione e `mismatch` una discordanza. Solo `passed` entra
-nelle serie. Un riferimento CPU da solo lascia vuoto lo speedup.
+| Status | Meaning |
+| --- | --- |
+| `passed` | Valid measurement included in the series |
+| `duplicate` | Equivalent request |
+| `unavailable` | Missing resource |
+| `unsupported` | Unsupported combination |
+| `skipped` | Limit reached |
+| `failed` | Execution error |
+| `mismatch` | Results disagree |
 
-Il codice di uscita è 0 con almeno una misura valida e nessun errore
-o discordanza, 2 per argomenti, file di configurazione o destinazione
-non validi, 3 se manca una misura valida o ci sono errori o discordanza.
-Anche con codice 0 controlla gli stati e i casi omessi.
+Only `passed` enters a series. A CPU reference alone has no speedup.
+Exit code 0 requires at least one valid measurement and no errors or mismatches.
+Code 2 indicates invalid arguments, configuration or destination.
+Code 3 indicates no valid measurement, an error or a mismatch.
+Check individual statuses and omissions even with exit code 0.

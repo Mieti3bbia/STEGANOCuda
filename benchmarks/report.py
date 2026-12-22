@@ -148,12 +148,12 @@ def plot(scope, method, kind, points):
     """Horizontal dot plot, one timing boundary and operation per page."""
     timing = kind == "time"
     title, guide = {
-        "time": ("Tempo mediano (ms)", "Punto = mediana     Linea = intervallo Q1–Q3"),
-        "speedup": ("Speedup rispetto alla CPU seriale (×)", "Mediana seriale / mediana variante"),
-        "scaling": ("Speedup S(p) (×)", "T(1) / T(p) a carico fisso"),
-        "efficiency": ("Efficienza parallela E(p)", "S(p) / p     Linea tratteggiata a 1 = 100%"),
+        "time": ("Median time (ms)", "Dot = median     Line = Q1–Q3 interval"),
+        "speedup": ("Speedup over the serial CPU (×)", "Serial median / variant median"),
+        "scaling": ("Speedup S(p) (×)", "T(1) / T(p) at fixed workload"),
+        "efficiency": ("Parallel efficiency E(p)", "S(p) / p     Dashed line at 1 = 100%"),
     }[kind]
-    boundary = "calcolo su dati in memoria" if scope == "compute_wall" else "pipeline batch"
+    boundary = "in-memory computation" if scope == "compute_wall" else "batch pipeline"
     start = max(270, 36 + max(len(p[0]) for p in points) * 8)
     width, height = start + 620, 136 + 34 * len(points)
     high = max([p[1]["q3"] for p in points] + [1e-9]) if timing else max([1.0] + [p[2] for p in points])

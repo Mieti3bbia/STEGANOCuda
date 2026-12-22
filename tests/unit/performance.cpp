@@ -90,6 +90,22 @@ void execution_record() {
           json.find(R"("grid_dim":null)") != std::string::npos &&
           json.find(R"("thread_efficiency":null,"load_balance_efficiency":null)") != std::string::npos &&
           json.find(R"("theoretical_occupancy":null)") != std::string::npos, "empty RS launch");
+
+    // Reuse the synthetic device plan to exercise the notebook response even
+    // on CPU-only hosts. The input has no complete group, so RS must be skipped.
+    compute::CpuSerialBackend serial;
+    auto result = application::AnalysisService::analyze(image, serial);
+    result.backend = config.backend;
+    const auto single = io::ReportWriter::single_analysis(result, "image.pgm", &device, nullptr);
+    check(single.find(R"("device":"test \"device\"\u000a")") != std::string::npos &&
+          single.find(R"("block_dim":[8,4,1],"grid_dim":[1,1,1])") != std::string::npos &&
+          single.find(R"("threads_per_block":32,"blocks":1)") != std::string::npos &&
+          single.find(R"("aggregation":"partial")") != std::string::npos &&
+          single.find(R"("kernel":"merge","status":"completed")") != std::string::npos &&
+          single.find(R"("kernel":"rs","status":"no_work")") != std::string::npos,
+          "interactive response includes effective CUDA geometry and skipped kernels");
+    for (const auto* field : {"\"uuid\"", "\"performance\"", "\"thread_efficiency\"", "\"samples\""})
+        check(single.find(field) == std::string::npos, "interactive response should omit profiling data");
 }
 
 void statistics_and_reports() {

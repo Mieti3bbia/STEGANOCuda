@@ -64,7 +64,7 @@ use a fixed ordered PGM list. Repeat with the largest inputs clustered and
 interleaved, retaining order within each comparison. Report the logical CPU
 limit and physical core count separately from the software worker count p.
 
-Use the same [timing scope](../../benchmarks/README.md#cpu-multithread) throughout.
+Use the same [timing scope](../../benchmarks/README.md#threaded-cpu) throughout.
 For each candidate the runner times the serial implementation, a one-worker
 run of that same policy and the p-worker run. It alternates order and checks
 integer counts, fixture bytes or individual batch results outside timing.
@@ -109,7 +109,7 @@ check drift between cases. The separate kernel ratio divides CUDA event
 medians and cannot establish the host crossover.
 
 Report neighboring sampled sizes bracketing each transition across 1×.
-The [tables and plots](../../benchmarks/README.md#confronto-m07b) keep reversals
+The [tables and plots](../../benchmarks/README.md#m07b-comparison) keep reversals
 and exact ties. A lead through the last two or more sampled sizes is
 descriptive. It gives no guarantee beyond the tested range. Inspect quartiles
 and repeat the sweep with intermediate sides near a transition. Include
@@ -292,7 +292,7 @@ pipeline time for speedup, including in overlapping runs.
   launched threads. Load balance efficiency divides mean items per launched
   thread by the largest assignment. Both count logical items, ignoring
   differences in instruction count, memory contention and synchronization.
-  Neither indicates measured SM utilization. See the [worked example](../../README.md#6-speedup-ed-efficienza).
+  Neither indicates measured SM utilization. See the [worked example](../../README.md#6-speedup-and-efficiency).
 - Strong scaling is single-GPU time divided by time on p GPUs for the same
   workload. Efficiency is that ratio divided by p. For weak scaling hold the
   work per GPU constant and report total work and wall time.

@@ -68,7 +68,9 @@ public:
         const auto* cpu = backend.cpu_run();
         auto reference = backend.device_run() || cpu ? compute::make_backend("cpu") : nullptr;
         if (!report) {
-            // Ordinary one-shot path, including profiler runs.
+            // The Colab image form takes this path. Call the requested backend once and check
+            // parallel counts against the serial loop. Then finish interprets one result. Skip
+            // warmup, repeated sampling and timing summaries.
             auto result = calculate(backend);
             if (reference) statistics::require_agreement(calculate(*reference), result);
             return finish(backend, std::move(result));
@@ -83,6 +85,8 @@ public:
         *report = samples;
         report->validate();
         std::unique_ptr<Backend> one;
+        // Distinguish the comparison with the serial CPU from strong scaling. To measure T(1),
+        // keep the policy and chunk size of T(p) and change only the thread count.
         if (cpu) {
             samples.cpu_threads = cpu->config.threads;
             if (samples.cpu_threads > 1) {

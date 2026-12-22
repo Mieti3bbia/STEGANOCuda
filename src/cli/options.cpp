@@ -14,6 +14,8 @@ std::string_view usage() {
         "  steganocuda copy --input FILE --output NEW_FILE\n"
         "  steganocuda analyze (--input FILE | --synthetic KIND --width W --height H)\n"
         "                      [--seed UINT32 | --intensity BYTE] [--output NEW_FILE]\n"
+        "                      [--format json-inline] for one analysis and launch details on stdout\n"
+        "                      (excludes output files, warmup and repetitions)\n"
         "  steganocuda generate --input COVER --output NEW_PGM --manifest NEW_JSON\n"
         "                       --rate BPP --seed UINT32\n"
         "  steganocuda verify --cover COVER --input TEST --manifest JSON [--output NEW_FILE]\n"
@@ -85,6 +87,9 @@ std::optional<Operation> operation_for(std::string_view command) {
 } // namespace
 
 execution::Options read_flags(int argc, char** argv) {
+    // The notebook passes an argument list directly without a shell. Each option has one value,
+    // including shapes such as "32,8". Reject ambiguous duplicate keys before creating a backend
+    // or opening an image.
     execution::Options options;
     for (int i = 2; i < argc; i += 2) {
         const std::string option = argv[i];
@@ -109,6 +114,8 @@ std::string take(execution::Options& flags, const char* key, bool required) {
 namespace {
 
 domain::MatrixConfig parse_matrix(execution::Options& flags) {
+    // A PGM supplies its dimensions in the header. Only the synthetic generator needs width,
+    // height and distribution parameters from the CLI.
     if (flags.count("--input")) throw std::invalid_argument("select one image source");
     domain::MatrixConfig matrix;
     matrix.distribution = take(flags, "--synthetic");
@@ -133,6 +140,8 @@ io::ReportFormat parse_format(const std::string& value, bool report_to_file) {
 }
 
 void parse_batch(execution::Options& flags, Options& opts, std::size_t job_limit) {
+    // Each job represents an entire image. The batch plan assigns jobs to workers. The launch
+    // plan distributes pixels within one image.
     using application::ImageJob;
     const auto directory = take(flags, "--input-dir");
     const auto list = take(flags, "--input-list");
@@ -178,6 +187,8 @@ execution::Performance read_timing(execution::Options& flags, bool sweep) {
 }
 
 std::optional<execution::Performance> parse_timing(execution::Options& flags, const Options& opts) {
+    // Without timing options the service takes the single-call path. Requesting the diagnostic
+    // file alone enables the default repetitions.
     if (opts.execution_output.empty() && !flags.count("--repetitions") && !flags.count("--warmup"))
         return std::nullopt;
     const auto policy = read_timing(flags, false);
@@ -234,8 +245,21 @@ Options parse_workload(std::string_view command, execution::Options request,
 
     // In generate, --output is a PGM. Its report still goes to stdout.
     opts.execution_output = take(flags, "--execution-output");
-    opts.format = parse_format(take(flags, "--format"), !generate && !opts.output.empty());
+    const auto format = take(flags, "--format");
+    if (format == "json-inline") {
+        // Keep the response on stdout. Reject options that would implicitly start a benchmark,
+        // sample timings or create additional files.
+        if (operation != Operation::analyze || benchmark_job_limit || !opts.output.empty() ||
+            !opts.execution_output.empty() || flags.count("--warmup") || flags.count("--repetitions"))
+            throw std::invalid_argument("json-inline requires a single analyze without files or timing options");
+        opts.inline_analysis = true;
+        opts.format = io::ReportFormat::json;
+    } else {
+        opts.format = parse_format(format, !generate && !opts.output.empty());
+    }
     opts.performance = parse_timing(flags, opts);
+    // The take calls consumed the input and presentation flags. The remaining options configure
+    // CUDA launches or the distribution of CPU work.
     opts.execution = execution::parse_config(flags, *operation);
     if (opts.execution->tuning_for(execution::Kernel::histogram).trace_assignments &&
         !benchmark_job_limit && opts.execution_output.empty())

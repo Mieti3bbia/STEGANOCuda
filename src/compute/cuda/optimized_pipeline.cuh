@@ -10,22 +10,21 @@ namespace stegano::compute::gpu {
 
 using namespace execution;
 
-// M05 · Vista dei dati host. L'operazione seleziona i piani da trasferire. Dimensioni e
-// puntatori restano validi fino al completamento dell'ultima copia di ritorno.
+// M05 host data view. The operation selects the planes to transfer. Dimensions and pointers stay
+// valid until the last return copy finishes.
 struct Job {
     Operation op;
     std::size_t width, height;
     const Pixel* cover;
-    Pixel* decisions{}; // generate riusa la fascia di decisioni già letta per il risultato.
+    Pixel* decisions{}; // generate reuses the consumed decision band for the output.
     const Pixel* test{};
 };
 
-// Dividiamo l'immagine in fasce di righe intere, così nessun gruppo RS viene tagliato a metà.
-// Ci sono al massimo due altezze diverse. Pianifichiamo entrambe prima di allocare o lanciare i
-// kernel.
+// Divide the image into whole-row bands to avoid splitting RS groups. There are at most two
+// distinct band heights. Plan both before allocating memory or launching kernels.
 struct BandPlan {
     std::size_t pixels{};
-    std::size_t inputs{}, output{}, partial{}; // Dimensioni in byte sulla GPU.
+    std::size_t inputs{}, output{}, partial{}; // GPU sizes in bytes.
     std::vector<Launch> stages;
 };
 
@@ -38,8 +37,8 @@ inline BandPlan prepare_band(const Job& job, const ExecutionConfig& config, Devi
     };
     const auto n = checked_product(rows, job.width, "chunk pixels");
     b.pixels = static_cast<std::size_t>(n);
-    // Ogni piano occupa un byte per pixel. analyze richiede l'immagine, generate aggiunge le
-    // decisioni, verify anche l'immagine di prova.
+    // Each plane uses one byte per pixel. analyze needs the image, generate adds the decisions
+    // and verify also needs the test image.
     const auto planes = job.op == Operation::analyze ? 1U : job.op == Operation::generate ? 2U : 3U;
     const auto inputs = checked_product(n, planes, "chunk inputs");
     if (inputs > SIZE_MAX) throw InvalidLaunch("chunk inputs exceed size_t");
@@ -50,8 +49,8 @@ inline BandPlan prepare_band(const Job& job, const ExecutionConfig& config, Devi
         if (strategy == Aggregation::global) add(Kernel::histogram, optimized::global_histogram);
         else if (strategy == Aggregation::warp) add(Kernel::histogram, optimized::warp_histogram);
         else add(Kernel::histogram, optimized::shared_histogram);
-        // La strategia partial produce una riga di 256 contatori per blocco. Lo stadio merge
-        // combina tutte le righe nello stesso stream prima di restituire l'istogramma all'host.
+        // The partial strategy writes a row of 256 counters per block. The merge stage combines
+        // the rows in the same stream before returning the histogram to the host.
         if (strategy == Aggregation::partial) {
             if (b.stages.front().partial_bytes > SIZE_MAX) throw InvalidLaunch("histogram partials exceed size_t");
             b.partial = static_cast<std::size_t>(b.stages.front().partial_bytes);
@@ -74,14 +73,14 @@ inline optimized::Method method(Reduction reduction) {
     return optimized::Method::thread;
 }
 
-// Una fascia associa il piano logico a uno slot fisico. Layout GPU in ordine di indirizzo
-// crescente: uscita, eventuali istogrammi parziali, piani di ingresso. I contatori a 64 bit
-// precedono i pixel per mantenere l'allineamento. Solo generate restituisce un piano di pixel.
+// A band binds the logical plan to a physical slot. In increasing address order the GPU stores
+// output, optional partial histograms and input planes. Placing 64-bit counters before pixel
+// data preserves alignment. Only generate returns a pixel plane.
 struct Chunk {
     const Job& job;
     const BandPlan& band;
     Slot& slot;
-    std::size_t offset; // Indice del primo pixel della fascia in ogni immagine host.
+    std::size_t offset; // Index of the first pixel of this band in each host image.
 
     Pixel* input() const { return slot.device + band.output + band.partial; }
     void* destination() const {
@@ -89,9 +88,9 @@ struct Chunk {
                                                static_cast<void*>(slot.counters.data());
     }
 
-    // Con memoria pinned raccogliamo prima i piani in un'area host contigua. L'evento
-    // upload_begin esclude queste copie CPU. Lo stream esplicito abilita la copia asincrona.
-    // Con memoria ordinaria ciascun piano viene invece trasferito separatamente.
+    // With pinned memory, first gather the planes in a contiguous host buffer. The upload_begin
+    // event excludes these CPU copies. The explicit stream allows asynchronous transfer. With
+    // ordinary memory transfer each plane separately.
     void upload() const {
         const Pixel* sources[]{job.cover, job.decisions, job.test};
         const auto n = band.pixels;
@@ -116,10 +115,10 @@ struct Chunk {
         slot.events.mark(upload_end, slot.stream);
     }
 
-    // Punto di lancio M05. La sintassi <<<grid, block, bytes, stream>>> specifica numero di
-    // blocchi per asse, thread per blocco, byte di memoria condivisa dinamica per blocco e coda
-    // CUDA. Il parametro work descrive invece gli indici logici da visitare. Lo stesso piano
-    // serve per una fascia singola e per un'immagine nel batch.
+    // M05 launch site. In <<<grid, block, bytes, stream>>> the arguments specify blocks per
+    // axis, threads per block, dynamic shared bytes per block and the CUDA stream. The work
+    // parameter describes the logical indices to visit. A single band and an image in a batch
+    // use the same plan.
     void launch(const Launch& p, Pixel* output, Pixel* pixels, Count* partials) const {
         const auto stream = slot.stream;
         auto* counts = reinterpret_cast<Count*>(output);
@@ -158,9 +157,8 @@ struct Chunk {
         check(cudaGetLastError(), name(p.kernel));
     }
 
-    // Una sola sequenza di stadi per le fasce e per le immagini del batch.
-    // Se la larghezza è inferiore a quattro, RS ha zero gruppi completi.
-    // Il piano resta nel report ma il kernel non viene lanciato.
+    // Bands and batch images follow one sequence of stages. For widths below four, RS has no
+    // complete groups. Keep the plan in the report and skip the kernel launch.
     void dispatch(Pixel* output, Pixel* pixels, Count* partials) const {
         for (const auto& stage : band.stages) {
             if (stage.work_items) launch(stage, output, pixels, partials);
@@ -169,8 +167,8 @@ struct Chunk {
 
     void compute() const {
         const auto stream = slot.stream;
-        // Le atomiche e le riduzioni partono da zero, anche quando si riusa la memoria.
-        // generate riscrive ogni byte in uscita e può saltare l'azzeramento.
+        // Atomics and reductions start at zero even when reusing buffers. generate overwrites
+        // every output byte and can skip the reset.
         if (job.op != Operation::generate) {
             check(cudaMemsetAsync(slot.device, 0, band.output, stream), "clear band counters");
         }
@@ -192,9 +190,9 @@ struct Chunk {
         slot.events.mark(download_end, slot.stream);
     }
 
-    // collect attende la copia verso l'host prima di accedere alla memoria pinned. Per
-    // ricomporre le fasce sommiamo i contatori, salvo il quinto campo di verify che conserva lo
-    // scarto massimo. generate ha già scritto nella posizione corretta dell'immagine.
+    // collect waits for the return copy before reading pinned memory. Combine bands by summing
+    // counts except for the fifth verify field, which stores the maximum deviation. generate
+    // already wrote to the correct image position.
     void finish(AnalysisCounters& total, Timings& timings) const {
         slot.events.collect(timings);
         if (slot.pinned) std::memcpy(destination(), slot.pinned, band.output);
@@ -207,10 +205,9 @@ struct Chunk {
     }
 };
 
-// Ogni gruppo in volo usa al massimo una fascia per stream. Dentro uno stream l'ordine è sempre
-// copia in ingresso → kernel → copia in uscita. Senza overlap aspettiamo tutti gli stream a
-// ogni passaggio di fase. Con overlap lasciamo che stream diversi avanzino a velocità diverse,
-// nei limiti del dispositivo.
+// Each wave uses at most one band per stream. A stream always processes input copy, kernels and
+// output copy in order. With overlap disabled, wait for all streams between stages. With overlap
+// enabled, independent streams can progress at different rates subject to device limits.
 inline void process_wave(const std::vector<Chunk>& wave, bool overlap,
                          AnalysisCounters& total, Timings& timings) {
     const bool wait_between_phases = !overlap && wave.size() > 1;
@@ -226,8 +223,8 @@ inline void process_wave(const std::vector<Chunk>& wave, bool overlap,
     for (const auto& chunk : wave) chunk.finish(total, timings);
 }
 
-// L'anteprima del benchmark e l'esecuzione usano le stesse fasce, gli stessi controlli sui
-// lanci e la stessa stima di memoria per stream.
+// Benchmark preview and execution share the same bands, launch checks and per-stream memory
+// estimate.
 struct PipelinePlan {
     Bands bands;
     BandPlan full, tail;
@@ -241,8 +238,8 @@ inline PipelinePlan prepare_pipeline(const Job& job, const ExecutionConfig& conf
     run.chunks = bands.count;
     auto full = prepare_band(job, config, run, bands.rows, bands.long_count);
     auto tail = prepare_band(job, config, run, bands.short_rows, bands.count - bands.long_count);
-    // La fascia più alta determina la capacità necessaria per ogni slot. I parziali restano
-    // sulla GPU, quindi non occupano spazio nella memoria host pinned.
+    // Size each slot for the tallest band. Partial histograms stay on the GPU and consume no
+    // pinned host memory.
     const auto data_bytes = checked_sum(full.inputs, full.output, "staging bytes");
     const auto bytes = checked_sum(data_bytes, full.partial, "device slab");
     return {bands, std::move(full), std::move(tail), bytes, m.pinned ? data_bytes : 0};
@@ -261,8 +258,8 @@ inline AnalysisCounters execute(const Job& job, const ExecutionConfig& config,
     std::vector<Chunk> wave;
     wave.reserve(m.streams);
     std::size_t offset = 0;
-    // process_wave raccoglie tutti i risultati prima del riuso degli slot. L'offset avanza di
-    // un numero intero di righe anche quando l'ultima fascia è più corta.
+    // process_wave collects all results before reusing slots. Advance the offset by whole rows
+    // even for the short final band.
     for (std::uint64_t i = 0; i < bands.count;) {
         wave.clear();
         while (i < bands.count && wave.size() < m.streams) {
@@ -280,10 +277,9 @@ inline AnalysisCounters execute(const Job& job, const ExecutionConfig& config,
     throw;
 }
 
-// M06 · Un solo trasferimento in ciascuna direzione per il gruppo di immagini, anche di
-// dimensioni diverse. Conserviamo contatori distinti e concateniamo i pixel. I kernel delle
-// singole immagini vengono eseguiti in sequenza sullo stesso stream, quindi l'area dei parziali
-// è riutilizzabile e basta dimensionarla sul massimo.
+// M06 transfers the group in one copy per direction even for mixed image sizes. Keep separate
+// counters and concatenate the pixels. Each image's kernels run sequentially in the same stream,
+// so one reusable buffer sized for the largest set of partials suffices.
 inline std::vector<AnalysisCounters> execute_packed(const std::vector<Job>& jobs,
         const ExecutionConfig& config, DeviceRun& run, Workspace& workspace) try {
     run.memory = config.memory;

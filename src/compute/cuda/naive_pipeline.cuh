@@ -11,10 +11,9 @@ namespace stegano::compute::gpu::naive_pipeline {
 using domain::Image;
 using namespace execution;
 
-// M04 · Il percorso sincrono possiede buffer temporanei per una sola
-// immagine. Le dimensioni passate al costruttore sono numeri di elementi.
-// release() segnala gli errori normali. Il distruttore libera le risorse
-// ancora attive se una copia o un lancio solleva un'eccezione.
+// M04 owns temporary buffers for one image on the synchronous path. The constructor takes
+// element counts. release() reports errors during normal operation. The destructor releases
+// remaining resources if a copy or launch throws.
 template<class T>
 class Buffer {
 public:
@@ -48,17 +47,15 @@ private:
 
 inline naive::Domain work(const Launch& plan) { return {plan.columns, plan.rows, plan.spatial}; }
 
-// Il primo controllo intercetta errori di lancio. La sincronizzazione
-// attende il lavoro già inviato e rende visibili gli errori di esecuzione.
-// M04 mantiene questa attesa dopo ciascun kernel, anche tra istogramma e RS.
+// The first check catches launch errors. Synchronization waits for submitted work and exposes
+// execution errors. M04 waits after each kernel, including between the histogram and RS kernels.
 inline void completed(Kernel kernel) {
     check(cudaGetLastError(), execution::name(kernel));
     check(cudaDeviceSynchronize(), execution::name(kernel));
 }
 
-// L'ordine di run.launches è anche l'ordine di esecuzione. La stima in
-// byte serve sia all'anteprima del benchmark sia al controllo prima delle
-// allocazioni. In analyze le due letture condividono la stessa immagine.
+// run.launches follows execution order. The byte estimate supports both benchmark preview and
+// the check before allocation. In analyze both kernels read the same image.
 inline std::uint64_t prepare(Operation op, const ExecutionConfig& config, DeviceRun& run,
                              std::size_t width, std::size_t height, std::size_t pixels) {
     if (op == Operation::analyze) {
@@ -75,8 +72,8 @@ inline std::uint64_t prepare(Operation op, const ExecutionConfig& config, Device
                        "verification allocation");
 }
 
-// Gli eventi delimitano solo il trasferimento verso la CPU. La raccolta
-// legge anche i tempi di upload e dei kernel, registrati sullo stesso stream.
+// These events bracket just the device-to-host transfer. Collection also reads upload and kernel
+// timings recorded in the same stream.
 template<class T>
 inline void download(Events& events, Timings& timings, const Buffer<T>& buffer, T* destination) {
     events.mark(download_begin);
@@ -98,14 +95,14 @@ inline void analyze(const Image& image, DeviceRun& run, AnalysisCounters& values
     events.mark(upload_begin);
     pixels.upload(image.pixels().data());
     events.mark(upload_end);
-    // I due kernel scrivono in regioni disgiunte. L'azzeramento dei 268
-    // contatori precede l'evento di inizio comune e avviene a ogni chiamata.
+    // The two kernels write to disjoint regions. Clear all 268 counters before recording the
+    // common start event on every call.
     counters.clear();
     events.mark(kernels_begin);
     naive::histogram<<<dimensions(hist.grid), dimensions(hist.block)>>>(
         work(hist), pixels.get(), counters.get());
-    // Se l'immagine è più stretta di 4 pixel, l'istogramma chiude da
-    // solo l'intervallo. In caso contrario lo chiude il kernel RS.
+    // For images narrower than four pixels the histogram ends the interval. Otherwise the RS
+    // kernel ends it.
     if (!groups.work_items) events.mark(kernels_end);
     completed(hist.kernel);
     if (groups.work_items) {
@@ -119,8 +116,8 @@ inline void analyze(const Image& image, DeviceRun& run, AnalysisCounters& values
     pixels.release();
 }
 
-// Le decisioni sono state generate dalla CPU prima dell'upload. Dopo il
-// kernel lo stesso vettore host può contenere l'immagine prodotta.
+// The CPU generated the decisions before upload. Once the kernel finishes, the same host vector
+// can hold the generated image.
 inline void generate(const Image& cover, Image::Pixels& bits, DeviceRun& run, Events& events) {
     const auto& launch = run.launches.front();
     const auto n = cover.pixels().size();
@@ -143,8 +140,8 @@ inline void generate(const Image& cover, Image::Pixels& bits, DeviceRun& run, Ev
     input.release();
 }
 
-// Tre piani di ingresso, un unico record di uscita. Il kernel confronta
-// l'immagine osservata sia con l'originale sia con i bit previsti.
+// Three input planes produce one output record. Compare the observed image with both the
+// original and the expected bits.
 inline domain::RawFidelity verify(const Image& cover, const Image& test,
                                   const Image::Pixels& bits, DeviceRun& run, Events& events) {
     const auto& launch = run.launches.front();

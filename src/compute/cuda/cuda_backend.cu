@@ -1,7 +1,6 @@
-// Punto di ingresso CUDA. Il codice in questo file gira sulla CPU.
-// Segui analyze_raw() per confrontare i tre percorsi sullo stesso input.
-// Le chiamate con <<<...>>> sono nelle pipeline. I corpi dei kernel sono
-// in kernels/naive.cuh, kernels/optimized.cuh e kernels/scheduled.cuh.
+// CUDA entry point. This file runs on the CPU. Follow analyze_raw() to compare three paths for
+// the same input. The pipelines contain the <<<...>>> calls. The kernel bodies live in
+// kernels/naive.cuh, kernels/optimized.cuh and kernels/scheduled.cuh.
 #include "stegano/compute/compute_backend.hpp"
 #include "../trial_map.hpp"
 
@@ -32,9 +31,9 @@ std::string uuid_of(const cudaDeviceProp& p) {
     return uuid.str();
 }
 
-// L'ordinale identifica una GPU tra quelle visibili al processo. L'UUID
-// permette di controllare che due prove abbiano usato la stessa scheda.
-// I limiti letti qui vengono combinati con quelli del singolo kernel.
+// The ordinal identifies one GPU visible to this process. Use the UUID to check whether two runs
+// used the same card. The planner combines device limits with the limits of each compiled
+// kernel.
 DeviceRun discover(int ordinal) {
     DeviceRun result;
     result.ordinal = ordinal;
@@ -92,9 +91,8 @@ private:
     bool optimized() const { return config_.backend == "cuda-optimized"; }
     bool scheduled() const { return config_.uses_tile_schedule(); }
 
-    // Ogni worker seleziona il proprio dispositivo sul thread chiamante.
-    // Azzeriamo le misure e le assegnazioni della prova precedente, ma
-    // conserviamo il workspace se il riuso è abilitato.
+    // Each worker selects a device on its calling thread. Reset previous measurements and
+    // assignments, keeping the workspace if reuse is enabled.
     void start() {
         started_ = gpu::Clock::now();
         run_.timings = {};
@@ -104,9 +102,9 @@ private:
         run_.tile_traces.clear();
     }
 
-    // compute_path_ms misura il percorso del backend con l'orologio host.
-    // BenchmarkRunner misura anche l'interpretazione statistica successiva.
-    // Gli eventi CUDA separano invece copie e kernel nei singoli stream.
+    // compute_path_ms uses the host clock to time the backend. BenchmarkRunner also includes the
+    // subsequent statistical interpretation. CUDA events measure copies and kernels within
+    // individual streams.
     void finish() {
         run_.timings.compute_path_ms = gpu::elapsed(started_);
     }
@@ -123,8 +121,8 @@ private:
         }
     }
 
-    // La stessa pianificazione viene eseguita da preview() e dai comandi
-    // diretti. Il controllo della memoria precede le allocazioni effettive.
+    // Both preview() and direct commands use this plan. Check the memory budget before making
+    // any allocations.
     void prepare_naive(Operation op, std::size_t width, std::size_t height, std::size_t pixels) {
         budget(gpu::naive_pipeline::prepare(op, config_, run_, width, height, pixels));
     }
@@ -135,8 +133,8 @@ private:
     gpu::Clock::time_point started_;
 };
 
-// Anteprima del benchmark. Con le sole dimensioni si possono controllare
-// geometria, risorse e memoria prima di inviare lavoro alla GPU.
+// Benchmark preview. The image dimensions alone suffice to check geometry, resources and memory
+// before submitting work to the GPU.
 void CudaBackend::preview(Operation op, std::size_t width, std::size_t height) {
     start();
     const auto n = Image::checked_pixel_count(width, height);
@@ -157,9 +155,9 @@ void CudaBackend::preview(Operation op, std::size_t width, std::size_t height) {
 
 domain::RawAnalysis unpack(const gpu::AnalysisCounters& values, const Image& image) {
     domain::RawAnalysis raw;
-    // Stesso layout per tutte le varianti. Le quattro terne RS sono, in
-    // ordine, +M e -M sull'immagine originale, poi +M e -M con gli LSB
-    // invertiti. L'istogramma comprende anche i pixel esclusi da RS.
+    // All variants share the same layout. The four RS triples represent +M and -M on the
+    // original image, followed by +M and -M with all LSBs inverted. The histogram also includes
+    // pixels that RS skips.
     std::copy_n(values.data(), gpu::histogram_bins, raw.histogram.begin());
     const auto triple = [&](unsigned offset) {
         const auto* v = values.data() + gpu::histogram_bins + offset;
@@ -171,25 +169,32 @@ domain::RawAnalysis unpack(const gpu::AnalysisCounters& values, const Image& ima
 }
 
 domain::RawAnalysis CudaBackend::analyze_raw(const Image& image) {
+    // The BACKEND selection in section 06c reaches this point after parse_config. Any
+    // GPU_SCHEDULE other than stride selects the scheduled branch of the optimized backend. Test
+    // it first because optimized() is also true in that case. Resolve BLOCKS and
+    // THREADS_PER_BLOCK separately when preparing each kernel launch.
     const auto n = valid_pixels(image);
     start();
     gpu::AnalysisCounters values{};
     if (scheduled()) {
-        // M08B · Una sola immagine e uno stream. Cambiamo l'assegnazione
-        // delle tile ai blocchi mantenendo il calcolo locale di M05.
+        // M08B uses one image and one stream. Vary tile assignment to blocks while keeping the
+        // local computation from M05.
         values = gpu::tiles::execute(image, config_, run_, workspace_);
     } else if (optimized()) {
-        // M05 · Ogni fascia contiene righe intere. Gli stream possono
-        // avanzare in parallelo e la CPU somma i risultati delle fasce.
+        // M05 splits the image into bands of whole rows. Streams can progress concurrently and
+        // the CPU sums the results of the bands.
         values = gpu::execute({Operation::analyze, image.width(), image.height(), image.pixels().data()},
                               config_, run_, workspace_);
     } else {
-        // M04 · Un solo trasferimento dell'immagine, due kernel con
-        // contatori globali e un'unica copia dei risultati verso la CPU.
+        // M04 transfers the image once, runs two kernels with global counters and copies the
+        // results back to the CPU in one transfer.
         prepare_naive(Operation::analyze, image.width(), image.height(), n);
         gpu::naive_pipeline::analyze(image, run_, values);
     }
 
+    // All device-to-host copies have completed. Convert CUDA counters to the CPU layout for
+    // comparison before computing Q, chi-square and the RS estimate. run_ retains the effective
+    // plan.
     auto raw = unpack(values, image);
     finish();
     return raw;
@@ -198,10 +203,9 @@ domain::RawAnalysis CudaBackend::analyze_raw(const Image& image) {
 void CudaBackend::check_tiles(const Image& image, const domain::RawAnalysis& result,
                               unsigned warmup, unsigned repeats) {
     if (!scheduled()) return;
-    // AnalysisService arriva qui dopo le misure e il confronto con la CPU.
-    // Liberiamo la memoria prima del controllo M04 sulla stessa scheda.
-    // Se richiesto, un altro lancio registra i proprietari delle tile.
-    // L'ordine di prelievo dalla coda può cambiare a ogni lancio.
+    // AnalysisService calls this after timing and CPU comparison. Release memory before running
+    // the M04 check on the same card. An optional extra launch records tile ownership. The queue
+    // order can change between launches.
     workspace_.release();
     ExecutionConfig baseline;
     baseline.backend = "cuda-naive";
@@ -222,8 +226,8 @@ std::vector<domain::RawAnalysis> CudaBackend::analyze_packed(const std::vector<I
         throw InvalidLaunch("batched transfers require cuda-optimized, one synchronous stream and whole images");
     }
     start();
-    // M06 · Il worker ha già ricevuto le immagini assegnate alla sua GPU.
-    // Raggruppare le copie mantiene una coppia istogramma/RS per immagine.
+    // The M06 worker has received the images assigned to its GPU. Packing their transfers
+    // preserves separate histogram and RS counts for each image.
     std::vector<gpu::Job> jobs;
     jobs.reserve(images.size());
     for (const auto& image : images) {
@@ -242,15 +246,15 @@ Image CudaBackend::generate_fixture(const Image& cover, domain::FixtureConfig co
     const auto n = valid_pixels(cover);
     start();
     if (!optimized()) prepare_naive(Operation::generate, cover.width(), cover.height(), n);
-    // Il seme ha lo stesso significato su CPU e GPU. Costruiamo la mappa
-    // prima del lancio, indipendentemente da quanti thread userà il kernel.
+    // The seed has the same meaning on CPU and GPU. Build the map before launch, independently
+    // of the number of threads the kernel uses.
     auto bits = trial_map(cover, config);
     if (optimized()) {
         gpu::execute({Operation::generate, cover.width(), cover.height(), cover.pixels().data(), bits.data()},
                      config_, run_, workspace_);
         finish();
     } else {
-        // Come nella versione M04, la distruzione degli eventi segue finish().
+        // As in M04, event destruction follows finish().
         gpu::Events events;
         gpu::naive_pipeline::generate(cover, bits, run_, events);
         finish();

@@ -68,8 +68,10 @@ void tuning_json(JsonObject& out, const Launch& p) {
     if (t.uses_subgroups()) out.field("subgroup_size", t.subgroup);
 }
 
-void launch_json(JsonObject& out, const Launch& p, bool optimized, bool preview) {
-    const auto work = work_distribution(p);
+// Interactive analysis also needs the effective shape. Each kernel covers its own domain
+// (pixels, RS groups or bins to merge) and can use a different grid. Rows shorter than four
+// pixels give an empty RS grid.
+void launch_shape(JsonObject& out, const Launch& p, bool preview) {
     out.field("kernel", name(p.kernel));
     out.field("status", p.work_items ? (preview ? "planned" : "completed") : "no_work");
     out.field("geometry", p.spatial ? "2d" : "1d");
@@ -87,6 +89,12 @@ void launch_json(JsonObject& out, const Launch& p, bool optimized, bool preview)
     out.field("threads_per_block", p.threads_per_block);
     out.field("blocks", p.blocks);
     out.field("launched_threads", p.threads);
+}
+
+void launch_json(JsonObject& out, const Launch& p, bool optimized, bool preview) {
+    launch_shape(out, p, preview);
+    // Only the experimental report estimates the work distribution.
+    const auto work = work_distribution(p);
     if (p.tuning.schedule == TileSchedule::legacy) {
         out.field("threads_with_work", work.threads_with_work);
         out.field("max_items_per_thread", work.max_items_per_thread);
@@ -301,6 +309,29 @@ void detail::effective_json(JsonObject& out, std::string_view backend, const exe
     }
     out.objects("kernels", run ? run->launches.size() : 0, [&](JsonObject& kernel, std::size_t i) {
         launch_json(kernel, run->launches[i], optimized, command == "preview");
+    });
+}
+
+std::string ReportWriter::single_analysis(const domain::AnalysisResult& result, std::string_view source,
+                                         const execution::DeviceRun* device, const execution::CpuRun* cpu) {
+    // Reuse the representation of counts and inconclusive results. The notebook receives one
+    // response on stdout without creating an execution file or exposing the device UUID.
+    return detail::json_report([&](JsonObject& out) {
+        out.field("schema", "steganocuda.single.v1");
+        out.object("analysis", [&](JsonObject& data) { detail::analysis_json(data, result, source); });
+        out.object("effective", [&](JsonObject& plan) {
+            plan.field("backend", result.backend);
+            if (cpu) detail::cpu_policy(plan, cpu->config);
+            if (device) {
+                plan.field("device", device->model);
+                plan.field("ordinal", device->ordinal);
+            }
+            plan.objects("kernels", device ? device->launches.size() : 0, [&](JsonObject& kernel, std::size_t i) {
+                const auto& launch = device->launches[i];
+                launch_shape(kernel, launch, false);
+                if (result.backend == "cuda-optimized") tuning_json(kernel, launch);
+            });
+        });
     });
 }
 

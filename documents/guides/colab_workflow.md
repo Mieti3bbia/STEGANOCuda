@@ -10,11 +10,31 @@ benchmark cells from section 07 onward.
 | [Standalone](../../notebooks/SteganoCUDA_Standalone.ipynb) | Run all the source cells. The notebook verifies the embedded files and writes them to a new directory. No repository connection or source upload is required. |
 | [GitHub](../../notebooks/SteganoCUDA_Colab.ipynb) | Download the public branch or select an accessible commit. The source settings below also support manually extracted snapshots. |
 
-Both require a Linux runtime with Python, Bash, CMake, CTest and a C++17
+## Analyze one image (default)
+
+Leave `WORKFLOW = "image"` and `MODE = "auto"` in section 01 and run all cells.
+Section 06b builds only the CLI. In 06c select `upload` for one browser upload,
+`path` for a runtime file, or `example` for the 5 × 6 fixture. Rerun just
+06c to change the image, backend, threads, grid or scheduling policy.
+
+Pillow decodes the first frame, applies EXIF orientation and converts to 8-bit
+grayscale. Conversion may change the original LSBs. The CLI receives a temporary
+PGM and returns its analysis and effective launch parameters on stdout.
+The uploaded copy and PGM are removed on exit. A file selected by path is
+read-only. Clear visible cell outputs before sharing. Sections 07–13 remain
+inactive and no benchmark, results directory or download is started.
+
+For a local check with Pillow installed, run `python scripts/test_notebook.py build/cpu/steganocuda`
+from the repository root after building the CPU CLI and regenerating both notebooks.
+
+## Reproduce the experimental workflow
+
+**For all validation instructions below, set `WORKFLOW = "experiments"` in 01.**
+Both notebooks require a Linux runtime with Python, Bash, CMake, CTest and a C++17
 compiler. CUDA validation also needs `nvcc` and a compatible device. Choose
 `MODE` in section 01, run all cells and check `export.json` in section 13.
 Section 06a displays the selected file from the source tree used by CMake.
-Use `MOSTRA = "naive"`, `"ottimizzato"` or `"scheduling"`.
+Use `SHOW_SOURCE = "naive"`, `"optimized"` or `"scheduling"`.
 
 ### Keeping the two versions in sync
 
@@ -31,7 +51,7 @@ binary PGM fixtures and benchmark drivers and configurations. It preserves
 binary fixtures byte for byte and normalizes text line endings to LF.
 It omits reference materials, user data, build products and notebook outputs.
 Use `--check` to detect an outdated notebook. The optional `--package`
-flag creates `build/SteganoCUDA-Consegna.zip` with just the two notebooks.
+flag creates `build/SteganoCUDA-Submission.zip` with just the two notebooks.
 Clear the GitHub notebook's outputs before packaging.
 
 The standalone ID is the SHA-256 of the deterministic `sources.zip` saved
@@ -194,7 +214,7 @@ Use `cpu_threaded_folder`, `comparison_folder` or `scheduling_folder` to select
 another recorded experiment. Recreate external input files and paths before
 replay. `commands.jsonl` is a record of the original arguments, working
 directory and exit codes. Commands can reference temporary paths in the old
-runtime. [Replay](../../benchmarks/README.md#ripetere-un-benchmark-m09) uses
+runtime. [Replay](../../benchmarks/README.md#replay-a-benchmark-m09) uses
 the current executable and replans on the current hardware.
 
 ## Validate M08B on Colab
@@ -372,7 +392,7 @@ and `REPETITIONS`. Each measured CUDA call times its own serial reference
 in the same executable. The notebook checks medians, IQR, speedup and the
 per-kernel work fractions. Section 11c uses `--repetitions 1` for profiling.
 Section 13 includes the samples in the execution JSON files. See the
-[metrics guide](../../README.md#6-speedup-ed-efficienza) and the
+[metrics guide](../../README.md#6-speedup-and-efficiency) and the
 [verified Performance run](algorithm_traceability.md#performance-colab-validation).
 To explore input size after saving the default run, start a new run at
 section 07. In section 11a set both `MATRIX_WIDTH` and `MATRIX_HEIGHT` to

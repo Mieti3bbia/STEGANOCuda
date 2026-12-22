@@ -181,14 +181,14 @@ class Scheduling:
                          wall_q3_ms=p.get("wall_ms_q3"), **{m: p.get("speedup_vs_" + m) for m in STATIC})
                     for p in dynamic]
             if any(d["wall_ms"] for d in data):
-                yield tag + "-time.svg", chart(data, "Tempo di analisi con coda dinamica",
-                      caption + "   /   mediana in memoria e intervallo Q1–Q3",
-                      [("wall_ms", "Dinamica", 3)], False, True, axis="chunk")
-            series = [(m, label, i) for i, (m, label) in enumerate(zip(STATIC, ("Contigua", "Ciclica")))
+                yield tag + "-time.svg", chart(data, "Analysis time with a dynamic queue",
+                      caption + "   /   in-memory median and Q1–Q3 interval",
+                      [("wall_ms", "Dynamic", 3)], False, True, axis="chunk")
+            series = [(m, label, i) for i, (m, label) in enumerate(zip(STATIC, ("Contiguous", "Cyclic")))
                       if any(d[m] for d in data)]
             if series:
-                yield tag + "-speedup.svg", chart(data, "Speedup della coda dinamica",
-                      caption + "   /   mediana statica divisa per mediana dinamica", series, True, False, axis="chunk")
+                yield tag + "-speedup.svg", chart(data, "Dynamic queue speedup",
+                      caption + "   /   static median / dynamic median", series, True, False, axis="chunk")
             ordered = [p for p in rows if p["policy"] in STATIC] + dynamic
             shown = [(p["policy"] + (f' K={p["chunk"]}' if p["chunk"] else ""), self.work[p["id"]])
                      for p in ordered if p["id"] in self.work]
@@ -201,22 +201,22 @@ def work_chart(caption, rows):
     height = 145 + 104 * len(rows)
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="{height}" viewBox="0 0 1000 {height}" '
            'font-family="Arial, sans-serif" font-size="15" fill="#142d44" role="img">',
-           f'<title>Assegnazione per blocco · {caption}</title><rect width="100%" height="100%" fill="white"/>',
-           f'<text x="24" y="35" font-size="23" font-weight="bold">Lavoro per blocco · {caption}</text>',
-           '<text x="24" y="65">Un lancio diagnostico separato per kernel. Blocchi in ordine di ID da 0. '
-           'I segni rossi indicano blocchi inattivi.</text>']
+           f'<title>Block assignment · {caption}</title><rect width="100%" height="100%" fill="white"/>',
+           f'<text x="24" y="35" font-size="23" font-weight="bold">Work per block · {caption}</text>',
+           '<text x="24" y="65">One diagnostic launch per kernel. Blocks ordered by ID from zero. '
+           'Red marks indicate idle blocks.</text>']
     for col, kernel in enumerate(KERNELS):
         left = 177 + col * 410
         peak = max((max(work[kernel], default=0) for _, work in rows), default=0)
-        heading = "Istogramma · pixel" if not col else "RS · gruppi"
-        svg.append(f'<text x="{left}" y="104" font-weight="bold">{heading} · scala 0–{peak}</text>')
+        heading = "Histogram · pixels" if not col else "RS · groups"
+        svg.append(f'<text x="{left}" y="104" font-weight="bold">{heading} · scale 0–{peak}</text>')
         for i, (name, work) in enumerate(rows):
             y = 198 + i * 104
             if not col:
                 svg.append(f'<text x="24" y="{y-33}">{name}</text>')
             values = work[kernel]
             if not values:
-                svg.append(f'<text x="{left}" y="{y-33}">Nessun lavoro</text>')
+                svg.append(f'<text x="{left}" y="{y-33}">No work</text>')
                 continue
             step = 382 / len(values)
             svg.append(f'<path d="M{left} {y}h382" stroke="#aab8c7"/>')
@@ -224,5 +224,5 @@ def work_chart(caption, rows):
                 h = 78 * value / peak if peak and value else 3
                 color = ("#00776c" if not col else "#365695") if value else "#b73922"
                 svg.append(f'<rect x="{left + b * step:.2f}" y="{y-h:.2f}" width="{step*.88:.2f}" '
-                           f'height="{h:.2f}" fill="{color}"><title>Blocco {b} · {value}</title></rect>')
+                           f'height="{h:.2f}" fill="{color}"><title>Block {b} · {value}</title></rect>')
     return "\n".join(svg + ["</svg>"])

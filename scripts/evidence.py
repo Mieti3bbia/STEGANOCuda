@@ -45,8 +45,8 @@ def read_inputs():
 
 
 def pack_sources(sources):
-    # Nomi ordinati, data ZIP fissa e nessuna compressione. Lo stesso contenuto
-    # produce lo stesso identificativo su Windows e Linux.
+    # Sort filenames, fix the ZIP timestamp and disable compression so identical
+    # source files produce the same identifier on Windows and Linux.
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for name, data in sorted(sources.items()):

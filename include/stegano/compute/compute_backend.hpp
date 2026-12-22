@@ -9,16 +9,22 @@
 
 namespace stegano::compute {
 
+// AnalysisService uses this interface for all backends in notebook section 06c. The backend
+// partitions the input and returns counts. The service interprets them and the CLI formats the
+// response.
 class IComputeBackend {
 public:
     virtual ~IComputeBackend() = default;
     virtual std::string_view name() const noexcept = 0;
+    // Read the plan for the most recent request. The serial CPU leaves both pointers null, the
+    // threaded CPU exposes CpuRun and both CUDA variants expose DeviceRun.
     virtual const execution::DeviceRun* device_run() const noexcept { return nullptr; }
     virtual const execution::CpuRun* cpu_run() const noexcept { return nullptr; }
     // Resolve a candidate with real kernel limits before allocating device buffers.
     // The serial backend has no device launches or transfer workspace.
     virtual void preview(execution::Operation, std::size_t, std::size_t) {}
-    // Synchronous boundary. Counts are complete and available on the host.
+    // All 256 bins and the RS counts must be available on the host on return. A backend using
+    // asynchronous copies must first wait for the device.
     virtual domain::RawAnalysis analyze_raw(const domain::Image& image) = 0;
     // Called after the last sample, never inside the analysis timer.
     virtual void check_tiles(const domain::Image&, const domain::RawAnalysis&, unsigned, unsigned) {}

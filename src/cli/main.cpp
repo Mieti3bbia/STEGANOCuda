@@ -22,12 +22,16 @@ using namespace stegano;
 using cli::Options;
 using compute::IComputeBackend;
 
+// Diagnostics go to stderr so Python can read a complete JSON document from stdout. The notebook
+// shows the specific error on the first line and omits the usage text.
 int usage_error(std::string_view message) {
     std::cerr << "steganocuda: " << message << "\n\n" << cli::usage();
     return 2;
 }
 
 void emit(std::string_view report, const std::string& output = {}) {
+    // File output is explicit. With an empty path the response goes to the caller through stdout
+    // and leaves the working directory unchanged.
     if (!output.empty()) {
         io::ReportWriter::write(output, report);
     } else if (!(std::cout << report << std::flush)) {
@@ -64,7 +68,15 @@ std::string timing_text(const Options& opts, const IComputeBackend& backend) {
 }
 
 int analyze(Options& opts, IComputeBackend& backend, const domain::Image& image) {
+    // The service completes the counts and checks agreement before publishing. The effective
+    // launch grids are now known.
     const auto result = application::AnalysisService::analyze(image, backend, opts.measurements());
+    if (opts.inline_analysis) {
+        emit(io::ReportWriter::single_analysis(result, opts.input, backend.device_run(), backend.cpu_run()));
+        return 0;
+    }
+    // Experiments retain separate result and execution schemas so that correctness comparisons
+    // are independent of machine timings.
     publish(opts, backend, image, std::nullopt, "ok", [&] {
         emit(io::ReportWriter::render(result, opts.input, opts.format) + timing_text(opts, backend),
              opts.output);
@@ -73,6 +85,8 @@ int analyze(Options& opts, IComputeBackend& backend, const domain::Image& image)
 }
 
 int generate(Options& opts, IComputeBackend& backend, const domain::Image& image) {
+    // Controlled experiments generate a test image and a manifest with the seed and identifiers.
+    // An ordinary image analysis skips this step.
     const auto data = application::FixtureService::generate(image, opts.trial, backend, opts.measurements());
     const auto id = data.manifest.experiment_id();
     publish(opts, backend, image, id, "ok", [&] {
@@ -119,6 +133,8 @@ int inspect(const Options& opts, const domain::Image& image) {
 }
 
 int run(int argc, char** argv) {
+    // Entry point for the program running in the notebook runtime. Each request starts a process
+    // with its own configuration. Later calls share no images or previous results.
     if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h")) {
         std::cout << cli::usage();
         return 0;
@@ -128,12 +144,16 @@ int run(int argc, char** argv) {
     std::unique_ptr<IComputeBackend> backend;
     std::optional<domain::Image> synthetic;
     try {
+        // The benchmark command expands a campaign. The driver invokes the private __point
+        // command for a single point in that campaign.
         if (argc >= 2 && std::string_view(argv[1]) == "benchmark") {
             return cli::benchmark(argc, argv);
         }
         if (argc >= 2 && std::string_view(argv[1]) == "__point") {
             return cli::benchmark_point(cli::read_flags(argc, argv));
         }
+        // Select one backend for the command. The codec alone handles info and copy. In batch
+        // mode each worker creates the backend for its device.
         opts = cli::parse(argc, argv);
         if (opts.execution) backend = compute::make_backend(*opts.execution);
         if (opts.matrix) synthetic = domain::synthetic_matrix(*opts.matrix);
@@ -147,7 +167,8 @@ int run(int argc, char** argv) {
         return result.ok() ? 0 : 3;
     }
 
-    // File and reference errors have distinct exit codes from CLI errors.
+    // Each remaining command operates on a single Image. Section 06c reads a temporary PGM. The
+    // synthetic branch constructs repeatable inputs in memory for experiments.
     const auto image = synthetic ? std::move(*synthetic) : io::PgmCodec::read(opts.input);
     if (!backend) return inspect(opts, image);
     if (opts.command == "analyze") return analyze(opts, *backend, image);

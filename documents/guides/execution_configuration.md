@@ -14,48 +14,46 @@ It refines the implementation sequence while preserving the original numerical
 definitions and documents. Each experiment must be reproducible from its input,
 requested settings, effective settings, version and hardware record.
 
-## Dai pixel ai thread
+## From pixels to threads
 
-Per seguire `analyze --backend cuda-optimized` in VS Code, apri prima
-[launch.cpp](../../src/execution/launch.cpp) e [traversal.hpp](../../include/stegano/execution/traversal.hpp).
-Il primo file decide **quanti blocchi e thread lanciare**. Nel secondo,
-**`Mapping::visit()` determina quali elementi elabora ciascun thread**.
-Con `Ctrl+P` puoi aprire un file per nome e con `Ctrl+Shift+F` cercare le
-funzioni della tabella.
+To follow `analyze --backend cuda-optimized` in VS Code, open
+[launch.cpp](../../src/execution/launch.cpp) and [traversal.hpp](../../include/stegano/execution/traversal.hpp).
+The first file determines **how many blocks and threads to launch**.
+In the second, **`Mapping::visit()` determines which elements each thread processes**.
+Use `Ctrl+P` to open a file by name and `Ctrl+Shift+F` to find the functions below.
 
-| Passo | Dove guardare | Che cosa succede |
+| Step | Where to look | What happens |
 | --- | --- | --- |
-| 1 · Richiesta | [`parse_config`](../../src/execution/config.cpp) → [`AnalysisService::analyze`](../../src/application/analysis_service.cpp) | La CLI raccoglie i parametri. Il servizio chiede al backend di produrre i conteggi. |
-| 2 · Fasce di righe | [`CudaBackend::analyze_raw`](../../src/compute/cuda/cuda_backend.cu) → [`execute`](../../src/compute/cuda/optimized_pipeline.cuh) → [`partition`](../../src/execution/optimization.cpp) | La CPU divide l'immagine in fasce di righe intere. Con uno stream e senza limite di righe, una fascia contiene tutta l'immagine. |
-| 3 · Griglia | [`gpu::plan`](../../src/compute/cuda/launch_plan.cuh) → [`resolve`, `resolve_block`, `make_mapping`, `resolve_grid`](../../src/execution/launch.cpp) | Per ogni kernel la CPU verifica i limiti, decide il dominio di lavoro, il numero di thread per blocco, l'area coperta a ogni visita e il numero di blocchi. |
-| 4 · Memoria e lancio | [`Slot::allocate`](../../src/compute/cuda/workspace.cuh) → [`process_wave`, `Chunk::launch`](../../src/compute/cuda/optimized_pipeline.cuh) | La CPU prepara la memoria con `cudaMalloc`, trasferisce i dati e lancia i kernel con `<<<grid, block, bytes, stream>>>`. Il terzo argomento specifica i byte di memoria condivisa dinamica per blocco. |
-| 5 · Assegnazione | [`traverse`](../../src/compute/cuda/kernels/optimized.cuh) → [`Mapping::visit`](../../include/stegano/execution/traversal.hpp) | Sulla GPU il ciclo esterno seleziona le regioni del blocco. Il ciclo interno assegna a ciascun thread gli elementi della regione. La funzione `fn` elabora ogni indice valido. |
-| 6 · Risultati | [`Chunk::finish`](../../src/compute/cuda/optimized_pipeline.cuh) → [`BenchmarkRunner`](../../src/application/benchmark_runner.hpp) | La CPU combina i conteggi delle fasce. In una chiamata singola il runner li confronta con il [calcolo seriale](../../src/compute/cpu/cpu_serial_backend.cpp) prima dell'[interpretazione](../../src/statistics/statistics_interpreter.cpp). Nelle prove ripetute cronometra anche l'interpretazione su entrambi i percorsi, poi confronta i conteggi fuori dal cronometro. |
+| 1 · Request | [`parse_config`](../../src/execution/config.cpp) → [`AnalysisService::analyze`](../../src/application/analysis_service.cpp) | The CLI collects the parameters. The service asks the backend for counts. |
+| 2 · Row bands | [`CudaBackend::analyze_raw`](../../src/compute/cuda/cuda_backend.cu) → [`execute`](../../src/compute/cuda/optimized_pipeline.cuh) → [`partition`](../../src/execution/optimization.cpp) | The CPU splits the image along row boundaries. With one stream and no row limit, one band holds the entire image. |
+| 3 · Grid | [`gpu::plan`](../../src/compute/cuda/launch_plan.cuh) → [`resolve`, `resolve_block`, `make_mapping`, `resolve_grid`](../../src/execution/launch.cpp) | For each kernel the CPU checks the limits and determines the domain, threads per block, coverage per visit and block count. |
+| 4 · Memory and launch | [`Slot::allocate`](../../src/compute/cuda/workspace.cuh) → [`process_wave`, `Chunk::launch`](../../src/compute/cuda/optimized_pipeline.cuh) | The CPU allocates memory with `cudaMalloc`, transfers data and launches the kernels with `<<<grid, block, bytes, stream>>>`. The third argument sets the number of dynamic shared-memory bytes per block. |
+| 5 · Assignment | [`traverse`](../../src/compute/cuda/kernels/optimized.cuh) → [`Mapping::visit`](../../include/stegano/execution/traversal.hpp) | On the GPU, the outer loop selects block regions. The inner loop assigns elements within the region to threads. Function `fn` processes each valid index. |
+| 6 · Results | [`Chunk::finish`](../../src/compute/cuda/optimized_pipeline.cuh) → [`BenchmarkRunner`](../../src/application/benchmark_runner.hpp) | The CPU combines band counts. In a single call, the runner compares them with the [serial implementation](../../src/compute/cpu/cpu_serial_backend.cpp) before [interpretation](../../src/statistics/statistics_interpreter.cpp). Repeated trials also time interpretation on both paths and check the counts outside the timed interval. |
 
-### Esempio verificabile con 570 × 428 pixel
+### Worked example with 570 × 428 pixels
 
-Con blocchi di 16 × 16 thread, un elemento per visita e una sola fascia,
-il kernel dell'istogramma lavora sui pixel. RS lavora su gruppi di quattro
-pixel orizzontali. Ogni riga contiene 142 gruppi completi e due pixel
-residui. Quei due pixel contribuiscono all'istogramma.
+Use blocks of 16 × 16 threads, one element per visit and a single band.
+The histogram kernel counts pixels. RS handles horizontal groups of four.
+Each row has 142 complete groups and two remaining pixels. Both remaining
+pixels contribute to the histogram.
 
-| Kernel | Dominio | Griglia automatica | Griglia manuale `--grid-dim 32,8` |
+| Kernel | Domain | Automatic grid | Manual grid `--grid-dim 32,8` |
 | --- | ---: | ---: | ---: |
-| Istogramma | 570 × 428 pixel | 36 × 27 blocchi | 32 × 8 blocchi |
-| RS | 142 × 428 gruppi | 9 × 27 blocchi | 32 × 8 blocchi |
+| Histogram | 570 × 428 pixels | 36 × 27 blocks | 32 × 8 blocks |
+| RS | 142 × 428 groups | 9 × 27 blocks | 32 × 8 blocks |
 
-Nell'istogramma, il thread `(3,4)` del blocco `(2,1)` parte da
-`(2 × 16 + 3, 1 × 16 + 4) = (35,20)`. Con la griglia manuale passa
-poi al pixel `(547,20)`, 32 blocchi più a destra.
-Il passo verticale è di 8 × 16 = 128 righe. Visita quindi due colonne
-su ciascuna delle righe 20, 148, 276 e 404. La griglia automatica assegna
-questi otto pixel a otto blocchi diversi.
+For the histogram, thread `(3,4)` in block `(2,1)` starts at
+`(2 × 16 + 3, 1 × 16 + 4) = (35,20)`. With the manual grid it then reaches
+pixel `(547,20)`, 32 blocks farther right. The vertical stride is
+8 × 16 = 128 rows. It visits two columns in rows 20, 148, 276 and 404.
+The automatic grid assigns these eight pixels to eight different blocks.
 
-Per seguire gli indici anche senza GPU, metti un breakpoint in
-[`image_example()`](../../tests/unit/optimization.cpp) e avvia il test
-`test_optimization` in Debug. `check_coverage()` verifica che ogni elemento
-sia visitato esattamente una volta. Con il backend `cuda-naive` il punto
-corrispondente è [`cursor()`](../../src/compute/cuda/kernels/naive.cuh).
+To follow the indices without a GPU, set a breakpoint in
+[`image_example()`](../../tests/unit/optimization.cpp) and run
+`test_optimization` in Debug. `check_coverage()` verifies that every element
+is visited exactly once. The equivalent entry point for `cuda-naive` is
+[`cursor()`](../../src/compute/cuda/kernels/naive.cuh).
 
 ## What stays fixed
 
@@ -378,7 +376,7 @@ has `performance: null`.
 
 Each launch records `threads_with_work`, `max_items_per_thread`,
 `thread_efficiency` and `load_balance_efficiency`. They follow the [logical
-mapping](#dai-pixel-ai-thread), including revisited tiles, clipped edges and
+mapping](#from-pixels-to-threads), including revisited tiles, clipped edges and
 idle threads. They apply per instance. Both efficiencies are null for
 `no_work`. These fractions measure neither elapsed time nor warp occupancy.
 

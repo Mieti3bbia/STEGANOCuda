@@ -9,8 +9,8 @@
 
 namespace stegano::compute::cpu {
 
-// Le due CPU condividono il calcolo elementare. I cicli che assegnano gli
-// indici restano indipendenti per poter verificare lo scheduler sul seriale.
+// The two CPU backends share elementary operations. Their indexing loops remain independent so
+// the serial traversal can check the scheduler.
 inline void validate_image(const domain::Image& image) {
     if (image.pixels().size() != domain::Image::checked_pixel_count(image.width(), image.height()))
         throw std::invalid_argument("incomplete image for analysis");
@@ -24,8 +24,8 @@ inline void validate_pair(const domain::Image& cover, const domain::Image& test)
         throw std::invalid_argument("incompatible image dimensions");
 }
 
-// Il confronto con il campione atteso misura gli errori di recupero.
-// Il confronto con l'originale misura la distorsione di tutti i pixel.
+// Comparing with the expected sample measures recovery errors. Comparing with the original
+// measures distortion over all pixels.
 inline void record_sample(domain::RawFidelity& raw, std::uint8_t original, std::uint8_t observed,
                           std::uint8_t expected, bool selected) {
     if (selected && ((observed ^ expected) & 1)) ++raw.bit_errors;

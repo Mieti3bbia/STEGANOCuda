@@ -24,6 +24,9 @@ class ChunkQueue {
     std::atomic<std::size_t> next_{0};
 public:
     std::size_t claim(std::size_t count) {
+        // Only one thread can advance next_ from id to id+1. On a failed claim, compare_exchange
+        // updates id with the observed value. The sentinel count signals an empty queue and is
+        // never incremented.
         auto id = next_.load(std::memory_order_relaxed);
         while (id < count && !next_.compare_exchange_weak(id, id + 1, std::memory_order_relaxed)) {}
         return id;
@@ -45,6 +48,9 @@ std::size_t CpuConfig::chunks(std::size_t items) const {
 std::pair<std::size_t, std::size_t> CpuConfig::range(std::size_t items, std::size_t worker) const {
     const auto count = chunks(items);
     if (dynamic || worker >= threads) throw std::invalid_argument("invalid static worker");
+    // Static scheduling assigns contiguous ranges. For 10 chunks and three threads, the quotas
+    // are 4, 3, 3. Clamp the final boundary to the item count even if the last chunk is short or
+    // some threads have no work.
     const auto boundary = [&](std::size_t w) {
         const auto id = w * (count / threads) + std::min(w, count % threads);
         return id == count ? items : id * chunk_size;
@@ -82,6 +88,8 @@ CpuStage run_cpu_stage(const CpuConfig& config, std::size_t items, std::string_v
         }
         const auto begin = Clock::now();
         CpuWorker stats;
+        // Both policies run the same calculation on the same kind of interval. Only the choice
+        // of starting index changes.
         auto execute = [&](std::size_t first) {
             const auto last = first + std::min(config.chunk_size, items - first);
             task(w, first, last);
@@ -129,6 +137,9 @@ CpuStage run_cpu_stage(const CpuConfig& config, std::size_t items, std::string_v
     }
     gate.notify_all();
     for (auto& thread : team) thread.join();
+    // After joining all threads the caller can read their slots. Rethrow any worker exception on
+    // the main thread before using the results. Check both chunk and item totals, including the
+    // short tail.
     stage.wall_ms = ms(Clock::now() - start);
     const auto latest = *std::max_element(finish.begin(), finish.end());
     std::size_t completed = 0, claims = 0;

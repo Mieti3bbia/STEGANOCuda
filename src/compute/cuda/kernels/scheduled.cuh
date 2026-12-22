@@ -10,9 +10,9 @@ using execution::Mapping;
 using execution::TileSchedule;
 using execution::TileRange;
 
-// M08B · Istogramma e RS hanno domini diversi e code indipendenti. next conta i lotti assegnati
-// ai blocchi. I puntatori opzionali raccolgono informazioni solo nei passaggi diagnostici,
-// fuori dalle misure dei kernel di analisi.
+// M08B uses independent queues for the histogram and RS domains. next counts batches assigned to
+// blocks. Optional pointers collect information in separate diagnostic passes outside the
+// analysis kernel timings.
 struct Queue {
     TileSchedule policy;
     unsigned chunk;
@@ -24,9 +24,9 @@ struct Queue {
 
 __device__ inline Count block_id() { return Count(blockIdx.y) * gridDim.x + blockIdx.x; }
 
-// Un task corrisponde a una tile. Tutti i thread di un blocco visitano la stessa sequenza di
-// tile. Il lavoro interno alla tile dipende da threadIdx e resta uguale per le quattro
-// politiche, così il confronto isola l'assegnazione ai blocchi.
+// One task corresponds to one tile. All threads of a block visit the same sequence of tiles.
+// Work inside the tile depends on threadIdx and stays identical across all four policies,
+// isolating block assignment in the comparison.
 template<class Visit>
 __device__ inline void tasks(Mapping m, Queue q, Visit visit) {
     __shared__ Count ticket;
@@ -37,52 +37,53 @@ __device__ inline void tasks(Mapping m, Queue q, Visit visit) {
     for (;;) {
         TileRange range;
         if (q.policy == TileSchedule::dynamic) {
-            // Solo il thread 0 prenota un lotto con un'atomica globale. Il valore precedente
-            // del contatore identifica il lotto. Con chunk=3 il ticket 2 assegna le tile 6, 7 e
-            // 8, se esistono. attempts include la richiesta finale a coda esaurita.
+            // Only thread 0 claims a batch with a global atomic operation. The old counter value
+            // identifies the batch. With chunk=3, ticket 2 assigns tiles 6, 7 and 8 if present.
+            // attempts includes the final request after the queue empties.
             if (leader) {
                 ticket = atomicAdd(q.next, 1ULL);
                 if (q.attempts) ++q.attempts[b];
             }
             __syncthreads();
-            // La barriera rende visibile il ticket in memoria condivisa. Tutto il blocco decide
-            // insieme se terminare, evitando di lasciare altri thread in attesa.
+            // The barrier makes the shared ticket visible. The entire block decides whether to
+            // exit together so no threads remain waiting.
             range = TileRange::claim(count, q.chunk, ticket);
             if (range.first == count) break;
         } else {
-            // Nelle politiche statiche la formula in traversal.hpp assegna al blocco una tile,
-            // un intervallo contiguo oppure una successione ciclica. Nessun accesso al
-            // contatore globale.
+            // For static policies, traversal.hpp assigns one tile, a contiguous range or a
+            // cyclic sequence to the block. These policies never access the global queue
+            // counter.
             range = TileRange::fixed(q.policy, count, blocks, b);
         }
         for (auto id = range.first; id < range.end; id += range.stride) {
-            // La diagnosi registra blocco + 1 perché 0 significa tile mai visitata. atomicCAS
-            // conserva il primo proprietario e segnala qualunque seconda visita, anche da parte
-            // dello stesso blocco.
+            // Diagnostics store block ID + 1 because zero means unvisited. atomicCAS preserves
+            // the first owner and flags every second visit, even from the same block.
             if (leader && q.owner && atomicCAS(q.owner + id, 0U, unsigned(b + 1)) != 0)
                 atomicExch(q.duplicate, 1U);
             visit(id);
         }
         if (q.policy != TileSchedule::dynamic) break;
-        // Anche un warp veloce deve attendere che gli altri abbiano finito di usare il ticket
-        // prima della prenotazione successiva. Partecipano anche i thread senza elementi nel
-        // bordo della tile.
+        // Even a fast warp must wait until the other warps have finished using the ticket before
+        // the next claim. Threads without elements on the tile boundary also participate.
         __syncthreads();
     }
 }
 
 template<class Visit>
 __device__ inline void traverse(Mapping m, Queue q, Visit visit) {
+    // tasks selects the block that receives a tile. visit_tile assigns elements within the tile
+    // to threads. Each thread of a 32×8 block visits four elements of a full 64×16 tile. The
+    // last row or column may have fewer elements.
     tasks(m, q, [&](Count id) {
-        // L'identificativo lineare diventa (colonna, riga) nella griglia delle tile. Da qui in
-        // poi il mapping è lo stesso del percorso ottimizzato M05.
+        // Convert the linear ID to a tile column and row. The remaining mapping follows the
+        // optimized M05 path.
         m.visit_tile(id % m.tiles_x(), id / m.tiles_x(), threadIdx.x, threadIdx.y,
                      blockDim.x, blockDim.y, visit);
     });
 }
 
-// I contatori condivisi sopravvivono ai cambi di tile. Si pubblicano una volta sola per blocco,
-// anche se il numero di ticket acquisiti varia fra blocchi.
+// Shared counters survive tile changes. Publish once per block even when blocks claim different
+// numbers of tickets.
 __global__ void histogram(Mapping m, Queue q, const Pixel* data, Count* bins,
                           unsigned replicas, unsigned pitch) {
     extern __shared__ Count hist[];
@@ -91,8 +92,8 @@ __global__ void histogram(Mapping m, Queue q, const Pixel* data, Count* bins,
     optimized::flush_histogram(hist, bins, nullptr, replicas, pitch);
 }
 
-// Ogni thread conserva i propri 12 contatori per tutte le tile assegnate al blocco. La
-// riduzione segue esattamente quella del percorso ottimizzato.
+// Each thread keeps its twelve counters across all tiles assigned to the block. Use the same
+// reduction as the optimized path.
 __global__ void rs(Mapping m, Queue q, const Pixel* data, Count width, Count* result,
                    optimized::Method method, unsigned subgroup) {
     Count sums[gpu::rs_fields]{};
@@ -100,9 +101,9 @@ __global__ void rs(Mapping m, Queue q, const Pixel* data, Count width, Count* re
     optimized::reduce(sums, result, method, subgroup);
 }
 
-// Controllo separato con la stessa politica, griglia, forma del blocco e prenotazione di
-// memoria condivisa. La somma degli ID + 1 rende osservabili le visite senza caricare pixel. È
-// un confronto del costo di scheduling, non un tempo da sottrarre automaticamente all'analisi.
+// Run a separate control with the same policy, grid, block shape and shared memory reservation.
+// Summing IDs plus one makes visits observable without loading pixels. This compares scheduling
+// costs. Do not automatically subtract it from analysis time.
 __global__ void control(Mapping m, Queue q, Count* sums) {
     Count value = 0;
     tasks(m, q, [&](Count id) { value += id + 1; });

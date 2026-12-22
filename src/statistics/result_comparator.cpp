@@ -22,6 +22,8 @@ void tally(const std::string& field, const domain::RsTally& a, const domain::RsT
 } // namespace
 
 void require_agreement(const domain::RawAnalysis& a, const domain::RawAnalysis& b) {
+    // Compare counts before interpreting frequencies. Distinct histograms can yield the same Q,
+    // so check each bin and RS class. Integer arithmetic requires exact equality.
     for (std::size_t i = 0; i < a.histogram.size(); ++i) {
         if (a.histogram[i] != b.histogram[i]) {
             exact("histogram[" + std::to_string(i) + "]", a.histogram[i], b.histogram[i]);

@@ -9,7 +9,7 @@ whole diagnostics ZIP. Check it with `python scripts/evidence.py path/to/run.zip
 `commands.jsonl` records the command arguments and exit codes. The selected
 campaign directories in `export.json` each contain a matched `config.json` and
 `report.json`. Preserve external input data separately. Use the
-[replay instructions](../benchmarks/README.md#ripetere-un-benchmark-m09)
+[replay instructions](../benchmarks/README.md#replay-a-benchmark-m09)
 to create a separate measurement series.
 
 For [M07](../benchmarks/README.md) keep `report.json`, `cases.csv`, `samples.csv`,

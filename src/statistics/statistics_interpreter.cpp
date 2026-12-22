@@ -13,7 +13,10 @@ namespace {
 using namespace domain;
 
 void validate(const RawAnalysis& raw, std::size_t width, std::size_t height) {
-    // Decrement a budget so even corrupt backend results cannot wrap a sum.
+    // Check conservation independently of the backend. The 256 bins must cover every pixel. Each
+    // of the four RS tables covers floor(width/4) * height groups in mutually exclusive regular,
+    // singular and unchanged classes. Decrement a budget so even corrupt counts cannot wrap a
+    // sum.
     auto remaining = Image::checked_pixel_count(width, height);
     for (auto bin : raw.histogram) {
         if (bin > remaining) {
@@ -39,6 +42,8 @@ void validate(const RawAnalysis& raw, std::size_t width, std::size_t height) {
     }
 }
 
+// Intensities 2k and 2k+1 differ only in the least significant bit. Here even and odd count
+// their frequencies across the image, regardless of spatial location.
 struct Pair {
     std::uint64_t even{};
     std::uint64_t odd{};
@@ -75,6 +80,9 @@ double upper_tail(std::size_t df, long double statistic) {
 }
 
 void interpret_pairs(const Histogram256& histogram, PairAnalysis& pairs, ChiSquare& chi) {
+    // Compute two quantities from the same pairs. Q sums (even - odd)^2 / (even + odd) over all
+    // nonempty pairs, including sparse ones. The P01 test pools adjacent pairs until the
+    // expected count per parity, (even + odd)/2, exceeds four.
     constexpr std::uint64_t minimum_total = 9; // P01 requires expected count > 4.
     std::array<Pair, 128> categories{};
     Pair pending;
@@ -101,6 +109,8 @@ void interpret_pairs(const Histogram256& histogram, PairAnalysis& pairs, ChiSqua
     if (pairs.valid_pairs >= 2) {
         pairs.support = pairs.sparse_pairs ? PairSupport::sparse_pairs : PairSupport::adequate_counts;
     }
+    // A degree of freedom requires at least two categories. Otherwise Q remains available and
+    // the p-value stays absent. Fold any short remainder into the last valid category.
     if (chi.categories < 2) {
         return;
     }
@@ -112,6 +122,8 @@ void interpret_pairs(const Histogram256& histogram, PairAnalysis& pairs, ChiSqua
     }
     chi.statistic = static_cast<double>(statistic);
     chi.degrees_of_freedom = chi.categories - 1;
+    // Probability under the test model of a statistic at least this large. It does not measure
+    // the probability of a hidden message. Report underflow separately.
     const auto p = upper_tail(chi.degrees_of_freedom, statistic);
     if (p == 0) {
         chi.status = ChiStatus::tail_underflow;
@@ -126,6 +138,9 @@ long double difference(const RsTally& t) {
 }
 
 RsEstimate estimate(const RsCounts& rs) {
+    // The four R-S differences describe two image states (observed and LSB-inverted) with two
+    // masks (+M and -M). Their common normalization factor cancels in the RS equation a*x² + b*x
+    // + c = 0.
     if (rs.groups < 2) {
         return {RsStatus::insufficient_groups, std::nullopt};
     }
@@ -143,6 +158,8 @@ RsEstimate estimate(const RsCounts& rs) {
     constexpr auto tolerance = 32 * std::numeric_limits<long double>::epsilon();
     long double x;
     if (a == 0) {
+        // If the quadratic term vanishes, solve a linear equation. With b also zero there is no
+        // unique estimate.
         if (b == 0) {
             return {RsStatus::degenerate_equation, std::nullopt};
         }
@@ -160,10 +177,14 @@ RsEstimate estimate(const RsCounts& rs) {
         if (b == 0) {
             return {RsStatus::ambiguous_root, std::nullopt};
         }
-        // q/a is the larger-magnitude root. The product of the roots is c/a.
+        // Choose the root with smaller magnitude. Add terms of the same sign when computing q to
+        // avoid cancellation. Since q/a has larger magnitude and the product of the roots is
+        // c/a, the other root is c/q.
         const auto q = -0.5L * (b + std::copysign(std::sqrt(discriminant), b));
         x = c / q;
     }
+    // The final transformation is singular at 1/2. An explicit status distinguishes an
+    // impossible estimate from a valid zero.
     if (std::abs(x - 0.5L) <= tolerance) {
         return {RsStatus::singular_denominator, std::nullopt};
     }

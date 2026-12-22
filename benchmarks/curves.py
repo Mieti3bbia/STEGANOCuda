@@ -5,8 +5,8 @@ from html import escape
 
 from comparison import GPUS
 
-LABELS = {"serial": "CPU seriale", "threaded": "CPU multithread", "naive": "CUDA naive",
-          "optimized": "CUDA ottimizzata"}
+LABELS = {"serial": "Serial CPU", "threaded": "Multithreaded CPU", "naive": "Naive CUDA",
+          "optimized": "Optimized CUDA"}
 COLORS = ("#304560", "#6f45b0", "#c25510", "#00776c", "#2967bc")
 
 
@@ -20,23 +20,23 @@ def comparison_charts(dist, points):
             yield f"comparison-{dist}-{tag}.svg", chart(
                 points, title, f"{dist}   /   {caption}", visible, ratios, quartiles)
 
-    yield from render("time", "Tempo di analisi", "Mediana in memoria · segmenti da Q1 a Q3",
+    yield from render("time", "Analysis time", "In-memory median · bars span Q1 to Q3",
                       series(LABELS, "_ms"), quartiles=True)
-    yield from render("speedup", "Speedup rispetto alla CPU seriale",
-                      "Mediana CPU abbinata / mediana variante",
+    yield from render("speedup", "Speedup over the serial CPU",
+                      "Paired CPU median / variant median",
                       series(("threaded", *GPUS), "_vs_serial"), ratios=True)
-    yield from render("threaded", "Speedup rispetto alla CPU multithread",
-                      "Mediana CPU multithread / mediana GPU",
+    yield from render("threaded", "Speedup over the multithreaded CPU",
+                      "Multithreaded CPU median / GPU median",
                       series(GPUS, "_vs_threaded"), ratios=True)
-    yield from render("optimization", "Guadagno delle ottimizzazioni CUDA",
-                      "Mediana naive / mediana ottimizzata",
-                      [("optimization_speedup", "Tempo complessivo", 3),
-                       ("kernel_optimization_speedup", "Soli kernel", 1)], ratios=True)
+    yield from render("optimization", "CUDA optimization speedup",
+                      "Naive median / optimized median",
+                      [("optimization_speedup", "Wall time", 3),
+                       ("kernel_optimization_speedup", "Kernels only", 1)], ratios=True)
     for gpu in GPUS:
-        fields = [("ms", "Totale"), ("allocation_ms", "Allocazione"), ("h2d_ms", "H2D"),
+        fields = [("ms", "Total"), ("allocation_ms", "Allocation"), ("h2d_ms", "H2D"),
                   ("kernel_ms", "Kernel"), ("d2h_ms", "D2H")]
-        yield from render(gpu, "Tempi per fase · " + LABELS[gpu],
-                          "Mediane misurate separatamente · le durate possono sovrapporsi",
+        yield from render(gpu, "Time by stage · " + LABELS[gpu],
+                          "Separately measured medians · stages may overlap",
                           [(gpu + "_" + key, label, i) for i, (key, label) in enumerate(fields)])
 
 
@@ -63,7 +63,7 @@ def chart(points, title, caption, series, ratios, quartiles, *, axis="pixels"):
         svg.append(f'<path d="M{x1:.2f} {y1:.2f} L{x2:.2f} {y2:.2f}" stroke="{color}" {attrs}/>')
 
     label(32, 38, title, attrs='font-weight="bold" font-size="25"')
-    label(32, 67, caption + (" · parità a 1×" if ratios else ""), attrs=f'fill="{muted}"')
+    label(32, 67, caption + (" · parity at 1×" if ratios else ""), attrs=f'fill="{muted}"')
     for i, (_, name, index) in enumerate(series):
         x = 48 + i * min(232, 900 // len(series))
         line(x-14, 104, x+14, 104, COLORS[index], 'stroke-width="2.5"')
@@ -113,9 +113,9 @@ def chart(points, title, caption, series, ratios, quartiles, *, axis="pixels"):
             else:
                 line(left, y, right, y, grid)
             label(left-12, y+5, f"{tick:.5g}" + ("×" if ratios else ""), "end")
-    label(left-12, top-22, "Rapporto" if ratios else "ms", "end", 'font-weight="bold"')
-    x_label = "Pixel per immagine" if axis == "pixels" else "Tile per richiesta dinamica (K)"
-    label((left+right)/2, 582, x_label + " · scale logaritmiche", "middle", f'fill="{muted}"')
+    label(left-12, top-22, "Ratio" if ratios else "ms", "end", 'font-weight="bold"')
+    x_label = "Pixels per image" if axis == "pixels" else "Tiles per dynamic claim (K)"
+    label((left+right)/2, 582, x_label + " · logarithmic scales", "middle", f'fill="{muted}"')
 
     for key, name, index in series:
         color, previous = COLORS[index], None

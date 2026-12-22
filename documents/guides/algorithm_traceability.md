@@ -50,7 +50,7 @@ checks decimal fields, the product of the dimensions and the remaining length
 of a seekable input before allocating. For H header bytes and N samples, a
 read takes O(H + N) time and O(N) image storage. A copy writes a canonical
 header and the same N bytes to an exclusively created file. The
-[CLI format contract](../../README.md#ispezionare-e-copiare-un-pgm) records the
+[CLI format contract](../../README.md#inspect-and-copy-a-pgm) records the
 CRLF convention and the single-image restriction.
 
 The hand-authored `tests/fixtures/tiny.pgm` has rows `[10, 35, 0]` and
@@ -540,7 +540,7 @@ That run did not measure copy/compute overlap, speedup or multi-GPU scaling.
 
 ### M05 work mapping refactor
 
-The [walkthrough](execution_configuration.md#dai-pixel-ai-thread) follows the
+The [walkthrough](execution_configuration.md#from-pixels-to-threads) follows the
 shared mapping from the host planner to the device callback. The
 [coverage test](../../tests/unit/optimization.cpp) checks the 570 × 428 example
 on the host, including the incomplete right edge of each RS row.

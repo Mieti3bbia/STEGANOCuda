@@ -104,9 +104,9 @@ Options overlay(Options common, const Options& local) {
     return common;
 }
 
-// M06 · Un worker host per GPU selezionata. Estraiamo prima i parametri --device-ID-... e poi
-// applichiamo a ciascuna GPU le opzioni comuni con le sue sostituzioni. Ogni worker avrà il
-// proprio backend, la propria memoria e i propri lanci.
+// M06 uses one host worker per selected GPU. Extract --device-ID-... parameters first, then
+// apply common options with device-specific overrides. Each worker owns its backend, memory and
+// launches.
 void configure_cuda(BatchPlan& plan, Options flags, const std::vector<DeviceIdentity>& visible) {
     const auto ids = select_devices(flags, visible);
     std::map<std::size_t, Options> local;
@@ -151,10 +151,9 @@ void configure_cuda(BatchPlan& plan, Options flags, const std::vector<DeviceIden
     }
 }
 
-// L'unità assegnata alla GPU è un'immagine intera. Con sette immagini e due dispositivi,
-// round-robin assegna {0,2,4,6} e {1,3,5}. La modalità contigua assegna intervalli disgiunti
-// del manifest e permette quote diverse. Le tile M08B appartengono invece a una singola
-// immagine.
+// Each GPU receives whole images. For seven images on two devices, round-robin assigns {0,2,4,6}
+// and {1,3,5}. Contiguous mode assigns disjoint manifest ranges and permits unequal quotas. M08B
+// tiles partition work within a single image.
 void assign(BatchPlan& plan, const std::string& quotas) {
     const auto n = plan.image_count, workers = plan.workers.size();
     if (plan.schedule == "round-robin") {
@@ -163,9 +162,8 @@ void assign(BatchPlan& plan, const std::string& quotas) {
         return;
     }
     if (plan.schedule != "contiguous") throw std::invalid_argument("--schedule expects contiguous or round-robin");
-    // Le quote esplicite devono coprire esattamente il batch. L'offset avanza nell'ordine delle
-    // GPU richieste, così l'ID di un'immagine resta indipendente dall'ordine di arrivo dei
-    // risultati.
+    // Explicit quotas must cover the batch exactly. Advance the offset in the requested GPU
+    // order so that image IDs remain independent of completion order.
     const auto counts = quotas.empty() ? std::vector<std::size_t>{} : list(quotas, "--images-per-device");
     if (!counts.empty() && counts.size() != workers) {
         throw std::invalid_argument("supply one --images-per-device quota per selected device");

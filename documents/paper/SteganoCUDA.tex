@@ -1,0 +1,355 @@
+% Standalone English working draft. Compile twice with pdfLaTeX or use Tectonic.
+% All tables and the plot are embedded. The historical archives remain unchanged.
+% Add the author's full name, student ID and course details before submission.
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=24mm,headheight=14pt]{geometry}
+\usepackage{amsmath,booktabs,xcolor,graphicx}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={SteganoCUDA -- Work distribution and performance},
+  pdfsubject={Parallel and Distributed Programming}}
+\definecolor{ink}{HTML}{183750}
+\definecolor{accent}{HTML}{007965}
+\definecolor{muted}{HTML}{586E80}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{1.5em}
+\renewcommand{\arraystretch}{1.1}
+\newcommand{\kicker}[1]{\textcolor{accent}{\small\sffamily\bfseries #1}\par}
+\newcommand{\lead}[1]{\textcolor{ink}{\textbf{#1}}}
+\newcommand{\runid}[1]{{\footnotesize\texttt{\detokenize{#1}}}}
+\newcommand{\ratio}[1]{\ensuremath{#1\times}}
+% A ratio of 1 occupies exactly \barunit. The vertical tick marks parity.
+\newlength{\barunit}
+\setlength{\barunit}{17mm}
+\newcommand{\barcell}[2]{%
+  \makebox[23mm][l]{%
+    \textcolor{#2}{\rule{#1\barunit}{4pt}}%
+    \hspace{-#1\barunit}\hspace{\barunit}%
+    \textcolor{ink}{\rule[-1.5pt]{0.55pt}{7pt}}}%
+  \makebox[10mm][r]{\scriptsize #1}}
+\newcommand{\gain}[1]{\barcell{#1}{accent}}
+\newcommand{\loss}[1]{\barcell{#1}{muted}}
+\begin{document}
+\raggedbottom
+
+\kicker{UNIVERSITY OF CAMERINO \quad / \quad PARALLEL AND DISTRIBUTED PROGRAMMING}
+{\LARGE\sffamily\bfseries\color{ink}SteganoCUDA\par}
+{\Large\sffamily Work distribution in parallel grayscale image analysis\par}
+{\small Working draft \enspace$\cdot$\enspace Experiments of 20--21 December 2026}
+
+\section*{Abstract}
+We compare serial CPU, threaded CPU, naive CUDA and optimized CUDA
+implementations of two image statistics. On a Tesla T4, both CUDA variants
+first outperformed their paired serial CPU baselines at a sampled side
+length of 256 pixels. A second study varied how GPU blocks received work.
+In the final run, dynamic assignment beat both fixed 80-block policies in
+5 of 18 comparisons. On one mixed input it reduced median analysis time
+by 20.0\%. With larger tiles and larger claims, only nine RS assignments
+were available to 80 blocks. These results show how tile size and claim size jointly constrain
+GPU work distribution.
+
+\section{What the algorithms compute}
+Let an 8-bit image have width $w$, height $h$ and intensity counts
+$H_0,\ldots,H_{255}$. Both methods examine patterns associated with
+least significant bit (LSB) replacement. The program returns indicators
+and validity flags. These measurements alone cannot establish that an image
+contains a hidden message.
+
+\lead{Adjacent intensities.}
+Replacing an LSB moves a pixel within a pair $(2i,2i+1)$.
+For $a_i=H_{2i}$ and $b_i=H_{2i+1}$, the descriptive imbalance score is
+\[
+  Q=\sum_{i:\,a_i+b_i>0}\frac{(a_i-b_i)^2}{a_i+b_i}.
+\]
+The chi-square test follows the pair-of-values approach of
+Westfeld and Pfitzmann~\cite{pairs}. The implementation pools adjacent
+pairs until each category has at least nine observations and folds a short
+tail into the preceding category. For $c\geq2$ pooled categories with
+even and odd totals $(A_j,B_j)$, it evaluates
+$\chi^2=\frac12\sum_j (A_j-B_j)^2/(A_j+B_j)$ with $c-1$ degrees of freedom.
+The upper-tail probability assumes balanced replacement.
+
+\lead{Regular/Singular analysis.}
+Each row contributes $\lfloor w/4\rfloor$ disjoint groups of four
+pixels~\cite{rs}. For $g=(g_0,\ldots,g_3)$, compute
+$f(g)=\sum_{j=0}^2 |g_{j+1}-g_j|$. A mask $M=(0,1,1,0)$ changes the
+two middle samples. A rise in variation is regular, a fall singular,
+and a tie unchanged. Applying both signs of the mask to the observed
+and LSB-complemented groups gives four sets of counts. The host fits the
+two-observation RS estimator and reports an unavailable estimate if the
+equation is inconclusive.
+
+\lead{A hand check.}
+For the $5\times6$ test image, the histogram counts all 30 pixels.
+RS uses six groups and excludes six row-end pixels. The reference gives
+$Q=10.8$, $\chi^2=5.4$ and an RS estimate of about 0.382 bits per pixel.
+This fixture checks computation independently of timing.
+
+\newpage
+\kicker{MULTITHREADED CPU}
+\section{From pixels to parallel work}
+A histogram task processes one pixel. An RS task processes one complete
+group within a row. The serial implementation walks both domains.
+The threaded implementation partitions them into chunks. Under static
+assignment, worker ownership is fixed before the loop. Under dynamic
+assignment, the next available worker claims a chunk. Each worker writes
+private counters. The final reduction sums them in integer arithmetic.
+For a batch, a chunk counts whole images.
+
+The two passes visit $wh$ pixels and $h\lfloor w/4\rfloor$ groups.
+For a fixed histogram size the serial work is $\Theta(wh)$. The private
+histograms require 256 counters per worker and the final reduction reads
+each one. A small input can therefore spend much of its elapsed time
+starting workers, claiming chunks and collecting totals.
+
+\subsection{Which time belongs in the numerator?}
+We use medians of repeated measurements at fixed input and timing scope.
+Let $T_s$ denote serial time, $T_p$ the threaded time with $p$ workers
+and $T_1$ the same threaded implementation with one worker, the same
+schedule and the same chunk size. Then
+\[
+  R_{\mathrm{serial}}=\frac{T_s}{T_p},\qquad
+  S(p)=\frac{T_1}{T_p},\qquad E(p)=\frac{S(p)}{p}.
+\]
+The distinction matters even at $p=1$, where $E(1)=1$ by construction.
+Here $p$ counts requested CPU workers. The Colab VM reported two logical
+CPUs on one core. The results describe that allocation.
+
+\begin{table}[ht]
+\centering\small
+\caption{Two-worker results in the 21 December T4 session, CPU campaign.
+Each row used one warm-up and ten measured repetitions. Times and
+interquartile ranges (IQR) are in milliseconds.}
+\label{tab:cpu}
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+Input & Policy & Chunk & $T_2$ & IQR & $T_s/T_2$ & $S(2)$ & $E(2)$ \\
+\midrule
+Image & Static  & 256  & 2.970 & 0.096 & 1.168 & 1.218 & 60.92\% \\
+Image & Static  & 4096 & 2.921 & 0.235 & 1.158 & 1.222 & 61.10\% \\
+Image & Dynamic & 256  & 3.163 & 0.070 & 1.128 & 1.255 & 62.74\% \\
+Image & Dynamic & 4096 & 3.006 & 0.217 & 1.115 & 1.207 & 60.35\% \\
+\addlinespace
+Batch & Static  & 1 & 3.000 & 0.051 & 1.132 & 1.132 & 56.61\% \\
+Batch & Static  & 3 & 3.441 & 0.268 & 1.015 & 1.033 & 51.63\% \\
+Batch & Dynamic & 1 & 3.228 & 0.242 & 1.119 & 1.122 & 56.09\% \\
+Batch & Dynamic & 3 & 3.212 & 0.156 & 1.130 & 1.137 & 56.83\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\lead{Interpretation.} The single $1025\times513$ image starts in host
+memory. The batch of seven $257\times129$ images includes input generation,
+worker coordination and in-memory serialization. Their timings have
+different scopes. In Table~\ref{tab:cpu}, the lowest image median occurs
+with static chunks of 4096. Dynamic chunks of 256 give the largest
+$S(2)$ because their one-worker baseline was slower.
+
+In the separate 20 December M08A run, dynamic image chunks of 4096 took
+2.937 ms with two workers. The serial and one-worker medians were 3.572
+and 3.694 ms respectively. These give $R_{\mathrm{serial}}=1.216$,
+$S(2)=1.258$ and $E(2)=62.88\%$ using unrounded samples. Batch ratios
+against serial ranged from 0.968 to 0.997 in that session.
+
+\newpage
+\kicker{GPU CROSSOVER}
+\section{When does the GPU pay for data movement?}
+Naive CUDA updates global counters using atomics. The optimized
+configuration accumulates a histogram in shared memory per block and
+reduces RS contributions using warp shuffles. Both use 256 threads per
+block. A grid-stride traversal lets a thread visit several elements while
+checking the image boundaries. Each CUDA implementation must reproduce
+the serial integer counts before its measurements enter the comparison.
+
+\lead{Design.} On 21 December, the M09 comparison used nine square sizes,
+two distributions and seed 42. Each of the 18 rasters ran on four backends,
+including a two-worker static CPU with chunks of 4096. Each configuration
+used three warm-ups and 30 measured repetitions. The 72 cases yielded
+2,160 samples. Timing covers host input through host result, including
+recurring allocations, transfers, synchronization and interpretation.
+File I/O and agreement checks fall outside that interval.
+
+\begin{table}[ht]
+\centering\small
+\caption{M09 speedups over each variant's paired serial CPU. The final
+column in each group directly compares naive and optimized GPU medians.
+Values above one favor the denominator.}
+\label{tab:gpu}
+\begin{tabular}{@{}r rrr rrr@{}}
+\toprule
+& \multicolumn{3}{c}{Uniform} & \multicolumn{3}{c}{Skewed} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Side (px) & CPU/N & CPU/O & N/O & CPU/N & CPU/O & N/O \\
+\midrule
+32 & 0.057 & 0.068 & 0.808 & 0.038 & 0.036 & 1.046 \\
+64 & 0.162 & 0.157 & 1.045 & 0.126 & 0.126 & 1.109 \\
+128 & 0.499 & 0.473 & 0.988 & 0.408 & 0.488 & 1.746 \\
+256 & 1.650 & 1.980 & 1.271 & 1.356 & 1.543 & 1.067 \\
+512 & 2.853 & 4.556 & 1.659 & 2.778 & 3.874 & 1.458 \\
+1024 & 4.590 & 9.030 & 2.044 & 3.569 & 6.297 & 1.754 \\
+2048 & 4.239 & 21.587 & 3.239 & 3.015 & 6.497 & 2.212 \\
+4096 & 3.665 & 17.610 & 3.217 & 2.558 & 4.047 & 1.578 \\
+8192 & 5.924 & 12.223 & 2.038 & 4.419 & 7.412 & 1.692 \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+\footnotesize N denotes naive CUDA. O denotes optimized CUDA.
+\end{table}
+
+\lead{Crossover.} In Table~\ref{tab:gpu}, both CUDA variants first
+outperform their own serial references at $256^2$ and retain the lead
+at each larger sampled size. The observed crossing lies between
+$128^2$ and $256^2$. The earlier M07B run on 20 December gave the same
+bracket, with optimized speedups of \ratio{1.946} on uniform data and
+\ratio{1.600} on skewed data at $256^2$. More sizes inside this interval
+would be needed to narrow the estimate.
+
+\lead{A misleading ratio.} For uniform $2048^2$ input, the M09 paired CPU
+medians differed, at 25.656 and 40.342 ms. Dividing the two CPU-relative
+speedups would mix baselines. Directly comparing the GPU medians gives
+$6.053/1.869\approx3.24$ using rounded times. The independent serial
+curve serves as a timing reference only.
+
+\lead{What the kernels explain.} In the earlier M07B session, the uniform
+$8192^2$ input showed a kernel-only gain of about \ratio{3.00} and a
+host-to-host gain of \ratio{2.035}. The optimized kernel and upload
+medians were 18.24 and 15.99 ms. Data movement remained substantial.
+Phase medians need not sum to the wall median.
+\newpage
+\kicker{TILE SCHEDULING ON ONE GPU}
+\section{When does a dynamic queue help?}
+A tile is a rectangle of input elements. A CUDA block is a group of
+threads that can visit one or more tiles. The M09 scheduling study used
+$2049\times1027$ images and $32\times8$ threads per block. The uniform
+and mixed rasters share a global histogram. Reordering the same pixels
+changes local patterns and can also change the RS counts.
+
+\lead{Four policies.} One policy launches one block per tile. The other
+three use a fixed grid of 80 blocks. Contiguous assignment divides tile
+IDs into ranges. Cyclic assignment gives block $b$ the IDs $b+80j$ for
+valid integers $j\geq0$. With a dynamic queue, a block atomically claims
+the next $K$ consecutive tiles, processes the valid ones and repeats.
+Larger claims reduce the number of requests but also reduce the number
+of blocks that can obtain useful work.
+
+\begin{figure}[ht]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+Input & Tile & $K=1$ & $K=4$ & $K=16$ \\
+\midrule
+Constant & $64\times16$ & \loss{0.822} & \loss{0.862} & \loss{0.887} \\
+Constant & $128\times32$ & \gain{1.002} & \loss{0.907} & \loss{0.543} \\
+Uniform & $64\times16$ & \loss{0.952} & \loss{0.931} & \loss{0.843} \\
+Uniform & $128\times32$ & \loss{0.928} & \loss{0.926} & \loss{0.729} \\
+Mixed & $64\times16$ & \gain{1.015} & \gain{1.250} & \gain{1.212} \\
+Mixed & $128\times32$ & \gain{1.012} & \loss{0.984} & \loss{0.543} \\
+\bottomrule
+\end{tabular}
+\caption{M09 scheduling on a Tesla T4. Each bar is the faster fixed
+median divided by the dynamic median for the same raster and tile size.
+Ticks mark parity. Green bars above 1 favor the queue. Each case used
+three warm-ups and 30 timed repetitions, including transfers.}
+\label{fig:queue}
+\end{figure}
+
+\lead{A conditional gain.}
+In Figure~\ref{fig:queue}, five dynamic cases beat both fixed medians,
+two beat one and eleven beat neither. A ratio of 1.002 is a near tie.
+On the mixed input with $64\times16$ tiles, $K=4$ took 0.9104 ms
+(Q1--Q3 0.8972--0.9255 ms). Contiguous assignment took 1.1380 ms
+(1.0563--1.1770 ms), giving \ratio{1.250} or 20.0\% less time.
+The separate one-block-per-tile grid took 0.9238 ms. On the uniform
+input, the best dynamic time was 0.7577 ms and cyclic took 0.7217 ms.
+
+\lead{A bound on useful work.} RS has $\lfloor2049/4\rfloor=512$
+groups per row. With $128\times32$ tiles and $K=16$, the total number
+of tiles and successful claims are
+\[
+  N=\left\lceil512/128\right\rceil\left\lceil1027/32\right\rceil
+  =132,\qquad C=\left\lceil132/16\right\rceil=9.
+\]
+At most nine blocks can receive a claim. Separate diagnostic launches
+recorded 71 idle blocks out of 80 for all three layouts. This bound
+applies to the RS domain. The histogram has a different tile count.
+
+\lead{Repeatability.}
+The 20 December M08B run also had five wins against both fixed policies.
+The winning configurations changed. On the same mixed layout with
+$64\times16$ tiles, cyclic took 0.9102 ms and dynamic $K=4$ took
+1.4009 ms. The two sessions used different source snapshots.
+The claim bound held in both, while the timing ranking reversed.
+
+\newpage
+\kicker{EVIDENCE AND LIMITATIONS}
+\section{Reproducibility and interpretation}
+\lead{Environment.} The final CUDA session used one Tesla T4 with 40
+streaming multiprocessors, Ubuntu 24.04.5, GCC 13.3.0, CMake 3.31.10,
+NVCC 13.0.88 and driver 580.82.07. The VM reported one Xeon core with two
+logical CPUs at 2.00 GHz. Builds used Release mode. The CPU and CUDA
+M09 sessions shared the same embedded source snapshot.
+
+\begin{table}[ht]
+\centering\small
+\caption{Final M09 coverage. Counts include an independent smoke replay.
+The CPU-only session omits GPU-only work.}
+\label{tab:scope}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Campaign & CPU session samples & T4 session samples & T4 session cases \\
+\midrule
+Smoke and replay & 40 & 100 & 10 \\
+CPU scheduling & 160 & 160 & 16 \\
+Backend comparison & 1,080 & 2,160 & 72 \\
+GPU scheduling & --- & 1,080 & 36 \\
+\midrule
+Total & 1,280 & 3,500 & 134 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The CUDA session passed 26 CPU and five CUDA tests. The physical
+multi-GPU test was skipped. The 2,160 control samples without pixel
+reads and the diagnostic block assignments are separate from
+Table~\ref{tab:scope}. The profiler covered a $37\times11$ regression
+image. Its occupancy cannot be assigned to these larger workloads.
+
+\lead{Limitations.}
+One GPU provides no measurement of multi-GPU scaling. The 80 CUDA blocks
+are logical groups, and the 40 streaming multiprocessors were never
+varied experimentally. Neither count supplies the denominator for a
+measured parallel efficiency here. The timing comparisons use one seed
+per random distribution and repeated samples within sessions. They do
+not establish a hardware-independent crossover, statistical significance
+or detection accuracy on natural images.
+
+\lead{Next experiment.} Measure intermediate sizes from 128 to 256 on
+additional seeds. Repeat the scheduling study with the same executable
+across sessions. Report the distribution of paired differences together
+with the number of successful claims per kernel. Keep single-image
+analysis, batch throughput and diagnostic launches separate.
+
+\lead{Run identifiers.}
+{\small The guide \texttt{documents/guides/algorithm\_traceability.md}
+records the archive hashes. The English notebooks are later revisions.\par}
+\begin{tabular}{@{}ll@{}}
+M08A CPU & \runid{20261220T154733Z_2be65b9dfc03_mbg9sg6j}\\
+M07B T4 & \runid{20261220T162903Z_efaa0e075036_jvy1k9gt}\\
+M08B T4 & \runid{20261220T205244Z_fa69c9483c08_bsup2vk6}\\
+M09 CPU & \runid{20261221T152905Z_cfef223d037b_8i0xogzt}\\
+M09 T4 & \runid{20261221T200752Z_cfef223d037b_uqv6v1j_}\\
+\end{tabular}
+\par\begingroup\small\setlength{\parskip}{2pt}
+\begin{thebibliography}{2}
+\bibitem{pairs} A. Westfeld and A. Pfitzmann.
+Attacks on Steganographic Systems. \emph{Information Hiding},
+1999 workshop, proceedings published in 2000, Section 4.1.
+\bibitem{rs} J. Fridrich, M. Goljan and R. Du.
+Reliable Detection of LSB Steganography in Color and Grayscale Images.
+\emph{ACM Workshop on Multimedia and Security}, 2001, Sections 2--3.1.
+\end{thebibliography}
+\endgroup
+\end{document}
